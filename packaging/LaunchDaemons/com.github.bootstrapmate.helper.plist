@@ -5,7 +5,16 @@
     <key>Label</key>
     <string>com.github.bootstrapmate.helper</string>
     <key>BundleProgram</key>
-    <string>Contents/MacOS/BootstrapMateHelper</string>
+    <string>Contents/MacOS/managedbootstrapinstall</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>managedbootstrapinstall</string>
+        <string>--helper</string>
+    </array>
+    <key>AssociatedBundleIdentifiers</key>
+    <array>
+        <string>com.github.bootstrapmate</string>
+    </array>
     <key>MachServices</key>
     <dict>
         <key>com.github.bootstrapmate.helper</key>

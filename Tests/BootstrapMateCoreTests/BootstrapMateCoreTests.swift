@@ -1214,17 +1214,17 @@ struct AppRenameUpgradeTests {
         }
     }
 
-    private func programArgument(_ plistPath: String) -> String? {
+    private func programArguments(_ plistPath: String) -> [String]? {
         guard let data = FileManager.default.contents(atPath: plistPath),
               let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
               let args = plist["ProgramArguments"] as? [String] else { return nil }
-        return args.first
+        return args
     }
 
     @Test("The LaunchDaemon runs the CLI at the path the code expects")
     func daemonPathMatchesConstant() {
         let plist = repoRoot.appendingPathComponent("packaging/LaunchDaemons/com.github.bootstrapmate.plist").path
-        #expect(programArgument(plist) == BootstrapMateConstants.executablePath)
+        #expect(programArguments(plist) == [BootstrapMateConstants.executablePath, "--cli"])
         #expect(BootstrapMateConstants.executablePath.hasPrefix(newApp + "/"))
     }
 
@@ -1243,11 +1243,11 @@ struct AppRenameUpgradeTests {
         let busy = try runUpgrade(runningPid: "4242")
         #expect(busy.contains("run is in progress (pid 4242)"))
         #expect(!bootsOutDaemon(busy))
-        #expect(!busy.contains("skipped: launchctl load"))
+        #expect(!busy.split(separator: "\n").contains { $0.hasSuffix("/com.github.bootstrapmate.plist") && $0.contains("skipped: launchctl bootstrap") })
 
         let idle = try runUpgrade(runningPid: nil)
         #expect(bootsOutDaemon(idle))
-        #expect(idle.contains("skipped: launchctl load"))
+        #expect(idle.split(separator: "\n").contains { $0.hasSuffix("/com.github.bootstrapmate.plist") && $0.contains("skipped: launchctl bootstrap") })
     }
 
     /// Runs the postinstall over the pre-rename layout and returns its log.
@@ -1279,10 +1279,8 @@ struct AppRenameUpgradeTests {
         }
         try fm.createDirectory(atPath: root + "/tmp", withIntermediateDirectories: true)
 
-        // The new payload, as the installer lays it down before postinstall.
-        for binary in ["managedbootstrapinstall", "BootstrapMateGUI", "BootstrapMateHelper"] {
-            try write(stub, to: root + newApp + "/Contents/MacOS/" + binary, executable: true)
-        }
+        // The new payload puts all roles in the same executable.
+        try write(stub, to: root + newApp + "/Contents/MacOS/managedbootstrapinstall", executable: true)
         try fm.createDirectory(atPath: root + newApp + "/Contents/Library/LaunchDaemons", withIntermediateDirectories: true)
         try fm.copyItem(
             atPath: repoRoot.appendingPathComponent("packaging/LaunchDaemons/com.github.bootstrapmate.helper.plist").path,
@@ -1316,9 +1314,9 @@ struct AppRenameUpgradeTests {
         #expect(try fm.destinationOfSymbolicLink(atPath: root + "/usr/local/bootstrapmate/managedbootstrapinstall") == newCLI)
 
         // launchd runs both jobs from the new bundle on the boot volume.
-        #expect(programArgument(root + "/Library/LaunchDaemons/com.github.bootstrapmate.plist") == BootstrapMateConstants.executablePath)
-        #expect(programArgument(root + "/Library/LaunchDaemons/com.github.bootstrapmate.helper.plist")
-                == newApp + "/Contents/MacOS/BootstrapMateHelper")
+        #expect(programArguments(root + "/Library/LaunchDaemons/com.github.bootstrapmate.plist") == [BootstrapMateConstants.executablePath, "--cli"])
+        #expect(programArguments(root + "/Library/LaunchDaemons/com.github.bootstrapmate.helper.plist")
+                == [BootstrapMateConstants.executablePath, "--helper"])
 
         // The managed tree is writable by its owner alone.
         for path in ["", "/logs", "/cache", "/installed.json", "/last-run.json"] {
