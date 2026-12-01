@@ -11,7 +11,12 @@ import ArgumentParser
 import BootstrapMateCore
 import Network
 
-@main
+package enum BootstrapCLI {
+    package static func run(arguments: [String]) {
+        BootstrapMate.main(arguments)
+    }
+}
+
 struct BootstrapMate: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "bootstrapmate",

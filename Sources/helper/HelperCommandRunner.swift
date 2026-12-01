@@ -47,7 +47,7 @@ final class HelperCommandRunner: NSObject, HelperXPCProtocol, @unchecked Sendabl
 
         let task = Process()
         task.executableURL = Self.cliURL
-        task.arguments = arguments
+        task.arguments = ["--cli"] + arguments
 
         let pipe = Pipe()
         task.standardOutput = pipe

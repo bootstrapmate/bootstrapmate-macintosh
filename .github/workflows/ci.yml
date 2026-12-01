@@ -32,12 +32,12 @@ jobs:
       - name: Run tests
         run: swift test
 
-      - name: Build (release, universal)
-        run: swift build -c release --arch arm64 --arch x86_64
+      - name: Build (release, arm64)
+        run: swift build -c release --arch arm64
 
       - name: Verify binary
         run: |
-          BINARY=".build/apple/Products/Release/bootstrapmate"
+          BINARY="$(swift build -c release --arch arm64 --show-bin-path)/managedbootstrapinstall"
           file "$BINARY"
           "$BINARY" --version || true
 
@@ -52,7 +52,7 @@ jobs:
         run: sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
 
       - name: Build release binary
-        run: swift build -c release --arch arm64 --arch x86_64
+        run: swift build -c release --arch arm64
 
       - name: Assemble package structure
         run: |
@@ -64,15 +64,19 @@ jobs:
 
           # Create app bundle
           mkdir -p "$APP_PATH/Contents/MacOS"
-          mkdir -p "$APP_PATH/Contents/Resources"
-          cp .build/apple/Products/Release/bootstrapmate "$APP_PATH/Contents/MacOS/managedbootstrapinstall"
+          mkdir -p "$APP_PATH/Contents/Resources" "$APP_PATH/Contents/Library/LaunchDaemons"
+          cp "$(swift build -c release --arch arm64 --show-bin-path)/managedbootstrapinstall" "$APP_PATH/Contents/MacOS/managedbootstrapinstall"
           chmod 755 "$APP_PATH/Contents/MacOS/managedbootstrapinstall"
-          sed "s/{{VERSION}}/$VERSION/g" "$PACKAGING_DIR/resources/Info.plist.template" > "$APP_PATH/Contents/Info.plist"
+          sed -e "s/{{MARKETING_VERSION}}/${VERSION%.*}/g" -e "s/{{BUILD_NUMBER}}/${VERSION##*.}/g" "$PACKAGING_DIR/resources/Info.plist.template" > "$APP_PATH/Contents/Info.plist"
 
           # Copy LaunchDaemon and scripts
           mkdir -p "$PKG_ROOT/Library/LaunchDaemons"
           mkdir -p "$BUILD_DIR/scripts"
           cp "$PACKAGING_DIR/LaunchDaemons/com.github.bootstrapmate.plist" "$PKG_ROOT/Library/LaunchDaemons/"
+          cp "$PACKAGING_DIR/LaunchDaemons/com.github.bootstrapmate.helper.plist" "$APP_PATH/Contents/Library/LaunchDaemons/"
+          cp "$PACKAGING_DIR/LaunchDaemons/com.github.bootstrapmate.plist" "$APP_PATH/Contents/Library/LaunchDaemons/com.github.bootstrapmate.plist"
+          /usr/libexec/PlistBuddy -c 'Add :BundleProgram string Contents/MacOS/managedbootstrapinstall' "$APP_PATH/Contents/Library/LaunchDaemons/com.github.bootstrapmate.plist"
+          /usr/libexec/PlistBuddy -c 'Set :ProgramArguments:0 managedbootstrapinstall' "$APP_PATH/Contents/Library/LaunchDaemons/com.github.bootstrapmate.plist"
           cp "$PACKAGING_DIR/scripts/preinstall" "$PACKAGING_DIR/scripts/postinstall" "$BUILD_DIR/scripts/"
           chmod +x "$BUILD_DIR/scripts/preinstall" "$BUILD_DIR/scripts/postinstall"
 

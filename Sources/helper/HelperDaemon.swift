@@ -62,8 +62,12 @@ final class HelperService: NSObject, NSXPCListenerDelegate, Sendable {
     }
 }
 
-let delegate = HelperService()
-let listener = NSXPCListener(machServiceName: kHelperMachServiceName)
-listener.delegate = delegate
-listener.resume()
-RunLoop.current.run()
+package enum HelperDaemon {
+    package static func run() {
+        let delegate = HelperService()
+        let listener = NSXPCListener(machServiceName: kHelperMachServiceName)
+        listener.delegate = delegate
+        listener.resume()
+        withExtendedLifetime(delegate) { RunLoop.current.run() }
+    }
+}

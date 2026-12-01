@@ -20,7 +20,7 @@ name: Release
 on:
   workflow_dispatch:
   push:
-    tags: ['v*']
+    tags: ['v*', 'pilot-v*']
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -49,14 +49,19 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "$REF_TYPE" == "tag" ]]; then
-            VERSION="${REF_NAME#v}"
+            VERSION="${REF_NAME#pilot-}"
+            VERSION="${VERSION#v}"
+            if [[ "$REF_NAME" == pilot-v* && ! "$VERSION" =~ ^[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[0-9]{4}$ ]]; then
+              echo "Expected pilot-vYYYY.MM.DD.HHMM, got $REF_NAME" >&2
+              exit 1
+            fi
           else
             VERSION="$(date '+%Y.%m.%d.%H%M')"
           fi
           printf 'version=%s\n' "$VERSION" >> "$GITHUB_OUTPUT"
           echo "Building BootstrapMate $VERSION"
 
-      - name: Build Swift binaries (release, universal)
+      - name: Build Swift binaries (release, arm64)
         env:
           VERSION: ${{ steps.ver.outputs.version }}
         run: |
@@ -65,9 +70,9 @@ jobs:
           sed -i '' "s/value = \".*\"/value = \"$VERSION\"/" Sources/core/Utilities/BuildVersion.swift
           grep -q "value = \"$VERSION\"" Sources/core/Utilities/BuildVersion.swift
           swift package resolve
-          swift build -c release --arch arm64 --arch x86_64
+          swift build -c release --arch arm64
 
-      - name: Assemble unsigned pkg (CLI + GUI + Helper + icon)
+      - name: Assemble unsigned app package
         id: pkg
         env:
           VERSION: ${{ steps.ver.outputs.version }}
@@ -81,7 +86,7 @@ jobs:
           BUILD_DIR=build
           PKG_ROOT="$BUILD_DIR/pkg-root"
           PACKAGING_DIR=packaging
-          SWIFT_REL="$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path)"
+          SWIFT_REL="$(swift build -c release --arch arm64 --show-bin-path)"
           ACTOOL_OUT="$BUILD_DIR/actool-out"
           APP="$PKG_ROOT/Applications/Utilities/Managed Bootstrap Install.app"
           APP_MACOS="$APP/Contents/MacOS"
@@ -93,17 +98,14 @@ jobs:
                    "$PKG_ROOT/Library/LaunchDaemons" "$BUILD_DIR/scripts" \
                    "$PKG_ROOT/usr/local/bootstrapmate" "$ACTOOL_OUT"
 
-          # Binaries (NO codesign -- the Munki pipeline signs downstream).
-          cp "$SWIFT_REL/bootstrapmate"        "$APP_MACOS/managedbootstrapinstall"
-          cp "$SWIFT_REL/BootstrapMateApp"     "$APP_MACOS/BootstrapMateGUI"
-          cp "$SWIFT_REL/BootstrapMateHelper"  "$APP_MACOS/BootstrapMateHelper"
-          chmod 755 "$APP_MACOS/managedbootstrapinstall" "$APP_MACOS/BootstrapMateGUI" "$APP_MACOS/BootstrapMateHelper"
+          install -m 755 "$SWIFT_REL/managedbootstrapinstall" "$APP_MACOS/managedbootstrapinstall"
+          test "$(lipo -archs "$APP_MACOS/managedbootstrapinstall")" = arm64
 
           # Stamp the real SDK version, or AppKit draws the pre-macOS 26 window
           # chrome. vtool breaks the linker's ad-hoc signature, so re-sign ad hoc;
           # the downstream signing replaces it.
           SDK_VERSION="$(xcrun --show-sdk-version)"
-          for bin in "$APP_MACOS/managedbootstrapinstall" "$APP_MACOS/BootstrapMateGUI" "$APP_MACOS/BootstrapMateHelper"; do
+          for bin in "$APP_MACOS/managedbootstrapinstall"; do
             vtool -set-build-version macos 14.0 "$SDK_VERSION" -replace -output "$bin.stamped" "$bin"
             mv "$bin.stamped" "$bin"
             codesign --force --sign - "$bin"
@@ -130,13 +132,17 @@ jobs:
           # LaunchDaemons + postinstall.
           cp "$PACKAGING_DIR/LaunchDaemons/com.github.bootstrapmate.plist"        "$PKG_ROOT/Library/LaunchDaemons/"
           cp "$PACKAGING_DIR/LaunchDaemons/com.github.bootstrapmate.helper.plist" "$APP_HELPER_LD/"
+          cp "$PACKAGING_DIR/LaunchDaemons/com.github.bootstrapmate.plist" "$APP_HELPER_LD/com.github.bootstrapmate.plist"
+          /usr/libexec/PlistBuddy -c 'Add :BundleProgram string Contents/MacOS/managedbootstrapinstall' "$APP_HELPER_LD/com.github.bootstrapmate.plist"
+          /usr/libexec/PlistBuddy -c 'Set :ProgramArguments:0 managedbootstrapinstall' "$APP_HELPER_LD/com.github.bootstrapmate.plist"
           cp "$PACKAGING_DIR/scripts/preinstall" "$PACKAGING_DIR/scripts/postinstall" "$BUILD_DIR/scripts/"
           chmod +x "$BUILD_DIR/scripts/preinstall" "$BUILD_DIR/scripts/postinstall"
           touch "$PKG_ROOT/usr/local/bootstrapmate/.placeholder"
 
           # pkgbuild with relocation + version-check disabled (mirrors the Makefile).
           pkgbuild --analyze --root "$PKG_ROOT" "$BUILD_DIR/component.plist"
-          /usr/libexec/PlistBuddy -c "Set :0:BundleIsRelocatable false"   "$BUILD_DIR/component.plist"
+          /usr/libexec/PlistBuddy -c "Set :0:BundleIsRelocatable false"   "$BUILD_DIR/component.plist" 2>/dev/null || \
+            /usr/libexec/PlistBuddy -c "Add :0:BundleIsRelocatable bool false" "$BUILD_DIR/component.plist"
           /usr/libexec/PlistBuddy -c "Set :0:BundleIsVersionChecked false" "$BUILD_DIR/component.plist"
           PKG="$BUILD_DIR/BootstrapMate-${VERSION}.pkg"
           pkgbuild \
@@ -150,7 +156,8 @@ jobs:
           echo "pkg=$PKG" >> "$GITHUB_OUTPUT"
           echo "--- built (unsigned) ---"
           ls -lh "$PKG"
-          pkgutil --payload-files "$PKG" | grep -E 'BootstrapMate(GUI|Helper)|managedbootstrapinstall' || true
+          app_executables=$(pkgutil --payload-files "$PKG" | grep '/Managed Bootstrap Install.app/Contents/MacOS/' | grep -v '/[.]_')
+          test "$app_executables" = './Applications/Utilities/Managed Bootstrap Install.app/Contents/MacOS/managedbootstrapinstall'
 
       - name: Upload pkg artifact
         uses: actions/upload-artifact@v7
@@ -169,6 +176,10 @@ jobs:
           AUTO_NOTES=$(gh api -X POST "repos/$GITHUB_REPOSITORY/releases/generate-notes" -f tag_name="$TAG_NAME" --jq .body)
           AUTO_NOTES=$(printf '%s\n' "$AUTO_NOTES" | sed -E -e 's/ by @[A-Za-z0-9_-]+ in / in /g' -e '/^#+ New Contributors/d' -e '/made their first contribution/d')
           NOTES=$(printf '%s\n\n%s\n' "Unsigned BootstrapMate pkg. Signed + notarized downstream by the ECU Munki bootstrap pipeline." "$AUTO_NOTES")
-          gh release create "$TAG_NAME" "$PKG" \
+          release_flags=(--verify-tag)
+          if [[ "$TAG_NAME" == pilot-v* ]]; then
+            release_flags+=(--prerelease --latest=false)
+          fi
+          gh release create "$TAG_NAME" "$PKG" "${release_flags[@]}" \
             --title "$TAG_NAME" \
             --notes "$NOTES"
