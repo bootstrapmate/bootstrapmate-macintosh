@@ -162,16 +162,42 @@ public final class Logger {
     /// Console output captured from a script or installer, one record per
     /// line, tagged `[OUTPUT]` and named for its source so a reader can tell
     /// the tool's own lines from what it ran: stdout at INFO, stderr at WARN.
-    /// Blank lines are dropped by the writer.
+    /// A stderr line that states its own level keeps it, because many scripts
+    /// send all of their logging to stderr: "- INFO - Starting" stays INFO and
+    /// "ERROR: no network" becomes an error. Blank lines are dropped by the writer.
     public static func output(from source: String, stdout: String? = nil, stderr: String? = nil) {
         let name = (source as NSString).lastPathComponent
         if let text = stdout, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             log(level: .info, message: prefixLines(text, with: "[OUTPUT] \(name): "))
         }
         if let text = stderr, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            log(level: .warning, message: prefixLines(text, with: "[OUTPUT] \(name): "))
+            for line in prefixLines(text, with: "").split(separator: "\n") {
+                let line = String(line)
+                log(level: stderrLevel(line), message: "[OUTPUT] \(name): " + line)
+            }
         }
     }
+
+    /// The level for one stderr line: the level word it carries, written in
+    /// capitals the way loggers write them, or WARN when it carries none.
+    /// Lowercase words are ignored so "error: none" in ordinary output is not
+    /// read as a failure.
+    static func stderrLevel(_ line: String) -> LogLevel {
+        let range = NSRange(line.startIndex..., in: line)
+        guard let match = ownLevelPattern.firstMatch(in: line, range: range),
+              let word = Range(match.range(at: 1), in: line) else {
+            return .warning
+        }
+        switch line[word] {
+        case "ERROR", "ERR", "FATAL", "CRITICAL", "FAULT": return .error
+        case "WARN", "WARNING", "WRN": return .warning
+        case "DEBUG", "TRACE", "VERBOSE": return .debug
+        default: return .info
+        }
+    }
+
+    private static let ownLevelPattern = try! NSRegularExpression(
+        pattern: "\\b(ERROR|ERR|FATAL|CRITICAL|FAULT|WARN|WARNING|WRN|INFO|NOTICE|DEBUG|TRACE|VERBOSE)\\b")
 
     static func prefixLines(_ text: String, with prefix: String) -> String {
         return text

@@ -423,6 +423,15 @@ struct LoggerTests {
         #expect(Logger.fileLines(level: .info, message: "\n  \n", date: date).isEmpty)
     }
 
+    @Test func stderrLinesKeepTheLevelTheyState() {
+        #expect(Logger.stderrLevel("2026-12-08 10:00:05 - INFO - Starting Inventory Enrollment") == .info)
+        #expect(Logger.stderrLevel("ERROR: could not reach the server") == .error)
+        #expect(Logger.stderrLevel("[DEBUG] payload size 12") == .debug)
+        #expect(Logger.stderrLevel("WARNING: retrying") == .warning)
+        #expect(Logger.stderrLevel("curl: (6) Could not resolve host") == .warning)
+        #expect(Logger.stderrLevel("error: none, info only") == .warning)
+    }
+
     @Test func outputLinesAreTaggedAndNamedForTheirSource() {
         let text = Logger.prefixLines("Starting cleanup...\n\nDone.\n", with: "[OUTPUT] preflight.sh: ")
         #expect(text == "[OUTPUT] preflight.sh: Starting cleanup...\n[OUTPUT] preflight.sh: Done.")
