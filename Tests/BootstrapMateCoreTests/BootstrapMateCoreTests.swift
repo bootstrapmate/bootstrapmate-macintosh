@@ -423,6 +423,11 @@ struct LoggerTests {
         #expect(Logger.fileLines(level: .info, message: "\n  \n", date: date).isEmpty)
     }
 
+    @Test func sessionTeardownIsRecordedOnceBegun() {
+        SessionTeardown.begin()
+        #expect(SessionTeardown.isUnderway)
+    }
+
     @Test func stderrLinesKeepTheLevelTheyState() {
         #expect(Logger.stderrLevel("2026-12-08 10:00:05 - INFO - Starting Inventory Enrollment") == .info)
         #expect(Logger.stderrLevel("ERROR: could not reach the server") == .error)

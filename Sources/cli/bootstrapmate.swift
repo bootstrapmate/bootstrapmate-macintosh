@@ -169,9 +169,17 @@ struct BootstrapMate: ParsableCommand {
         signal(SIGTERM, SIG_IGN)
         let sigtermSource = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global())
         sigtermSource.setEventHandler {
+            // A finished session boots its own LaunchDaemon out, and launchd
+            // answers with SIGTERM. That is the expected end of a run, not an
+            // interruption, so it is logged at INFO and the session stays
+            // recorded as completed.
+            if SessionTeardown.isUnderway {
+                Logger.info("Stopped by launchd after the session finished and removed its LaunchDaemon")
+                DialogManager.shared.terminateDialog()
+                Foundation.exit(0)
+            }
             // Close the session as interrupted, so a shutdown or bootout
-            // mid-run never leaves last-run.json saying "running". After a
-            // normal finish the session is already closed and this is a no-op.
+            // mid-run never leaves last-run.json saying "running".
             Logger.warning("Received SIGTERM — terminating dialog and exiting")
             DialogManager.shared.terminateDialog()
             Logger.writeSessionSummary(status: LastRun.interruptedStatus)
