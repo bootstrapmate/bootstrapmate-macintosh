@@ -423,6 +423,20 @@ struct LoggerTests {
         #expect(Logger.fileLines(level: .info, message: "\n  \n", date: date).isEmpty)
     }
 
+    @Test func sessionTeardownIsRecordedOnceBegun() {
+        SessionTeardown.begin()
+        #expect(SessionTeardown.isUnderway)
+    }
+
+    @Test func stderrLinesKeepTheLevelTheyState() {
+        #expect(Logger.stderrLevel("2026-12-08 10:00:05 - INFO - Starting Inventory Enrollment") == .info)
+        #expect(Logger.stderrLevel("ERROR: could not reach the server") == .error)
+        #expect(Logger.stderrLevel("[DEBUG] payload size 12") == .debug)
+        #expect(Logger.stderrLevel("WARNING: retrying") == .warning)
+        #expect(Logger.stderrLevel("curl: (6) Could not resolve host") == .warning)
+        #expect(Logger.stderrLevel("error: none, info only") == .warning)
+    }
+
     @Test func outputLinesAreTaggedAndNamedForTheirSource() {
         let text = Logger.prefixLines("Starting cleanup...\n\nDone.\n", with: "[OUTPUT] preflight.sh: ")
         #expect(text == "[OUTPUT] preflight.sh: Starting cleanup...\n[OUTPUT] preflight.sh: Done.")
@@ -1214,17 +1228,17 @@ struct AppRenameUpgradeTests {
         }
     }
 
-    private func programArgument(_ plistPath: String) -> String? {
+    private func programArguments(_ plistPath: String) -> [String]? {
         guard let data = FileManager.default.contents(atPath: plistPath),
               let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
               let args = plist["ProgramArguments"] as? [String] else { return nil }
-        return args.first
+        return args
     }
 
     @Test("The LaunchDaemon runs the CLI at the path the code expects")
     func daemonPathMatchesConstant() {
         let plist = repoRoot.appendingPathComponent("packaging/LaunchDaemons/com.github.bootstrapmate.plist").path
-        #expect(programArgument(plist) == BootstrapMateConstants.executablePath)
+        #expect(programArguments(plist) == [BootstrapMateConstants.executablePath, "--cli"])
         #expect(BootstrapMateConstants.executablePath.hasPrefix(newApp + "/"))
     }
 
@@ -1243,11 +1257,11 @@ struct AppRenameUpgradeTests {
         let busy = try runUpgrade(runningPid: "4242")
         #expect(busy.contains("run is in progress (pid 4242)"))
         #expect(!bootsOutDaemon(busy))
-        #expect(!busy.contains("skipped: launchctl load"))
+        #expect(!busy.split(separator: "\n").contains { $0.hasSuffix("/com.github.bootstrapmate.plist") && $0.contains("skipped: launchctl bootstrap") })
 
         let idle = try runUpgrade(runningPid: nil)
         #expect(bootsOutDaemon(idle))
-        #expect(idle.contains("skipped: launchctl load"))
+        #expect(idle.split(separator: "\n").contains { $0.hasSuffix("/com.github.bootstrapmate.plist") && $0.contains("skipped: launchctl bootstrap") })
     }
 
     /// Runs the postinstall over the pre-rename layout and returns its log.
@@ -1279,10 +1293,8 @@ struct AppRenameUpgradeTests {
         }
         try fm.createDirectory(atPath: root + "/tmp", withIntermediateDirectories: true)
 
-        // The new payload, as the installer lays it down before postinstall.
-        for binary in ["managedbootstrapinstall", "BootstrapMateGUI", "BootstrapMateHelper"] {
-            try write(stub, to: root + newApp + "/Contents/MacOS/" + binary, executable: true)
-        }
+        // The new payload puts all roles in the same executable.
+        try write(stub, to: root + newApp + "/Contents/MacOS/managedbootstrapinstall", executable: true)
         try fm.createDirectory(atPath: root + newApp + "/Contents/Library/LaunchDaemons", withIntermediateDirectories: true)
         try fm.copyItem(
             atPath: repoRoot.appendingPathComponent("packaging/LaunchDaemons/com.github.bootstrapmate.helper.plist").path,
@@ -1316,9 +1328,9 @@ struct AppRenameUpgradeTests {
         #expect(try fm.destinationOfSymbolicLink(atPath: root + "/usr/local/bootstrapmate/managedbootstrapinstall") == newCLI)
 
         // launchd runs both jobs from the new bundle on the boot volume.
-        #expect(programArgument(root + "/Library/LaunchDaemons/com.github.bootstrapmate.plist") == BootstrapMateConstants.executablePath)
-        #expect(programArgument(root + "/Library/LaunchDaemons/com.github.bootstrapmate.helper.plist")
-                == newApp + "/Contents/MacOS/BootstrapMateHelper")
+        #expect(programArguments(root + "/Library/LaunchDaemons/com.github.bootstrapmate.plist") == [BootstrapMateConstants.executablePath, "--cli"])
+        #expect(programArguments(root + "/Library/LaunchDaemons/com.github.bootstrapmate.helper.plist")
+                == [BootstrapMateConstants.executablePath, "--helper"])
 
         // The managed tree is writable by its owner alone.
         for path in ["", "/logs", "/cache", "/installed.json", "/last-run.json"] {
@@ -2349,5 +2361,102 @@ struct AuthorizationHeaderFileTests {
     @Test("The default location is the root-only secrets directory")
     func defaultPath() {
         #expect(AuthorizationHeaderFile.defaultPath == "/Library/Managed Bootstrap/Secrets/AuthorizationHeader")
+    }
+}
+
+// MARK: - Prefs edits and explicit Save
+
+@Suite("Prefs edits")
+struct BootstrapPreferenceEditsTests {
+    let notManaged: (String) -> Bool = { _ in false }
+
+    @Test("No edits means nothing to save")
+    func unchangedHasNoWrites() {
+        let saved = BootstrapPreferenceSnapshot()
+        #expect(BootstrapPreferenceEdits.writes(from: saved, to: saved, isManaged: notManaged).isEmpty)
+    }
+
+    @Test("Only changed keys are written, and an emptied string is removed")
+    func changedKeysOnly() {
+        let saved = BootstrapPreferenceSnapshot()
+        var edited = saved
+        edited.reboot = true
+        edited.networkTimeout = 300
+        edited.dialogTitle = ""
+        let writes = BootstrapPreferenceEdits.writes(from: saved, to: edited, isManaged: notManaged)
+        #expect(writes == [.bool("reboot", true), .remove("dialogTitle"), .int("networkTimeout", 300)])
+    }
+
+    @Test("A key a profile manages is never written")
+    func skipsManagedKeys() {
+        let saved = BootstrapPreferenceSnapshot()
+        var edited = saved
+        edited.url = "https://example.invalid/m.json"
+        edited.reboot = true
+        let managed: (String) -> Bool = { ["url"].contains($0) }
+        #expect(BootstrapPreferenceEdits.writes(from: saved, to: edited, isManaged: managed) == [.bool("reboot", true)])
+    }
+
+    @Test("The helper refuses to write the authorization header")
+    func helperRefusesHeader() {
+        let notForced: (String) -> Bool = { _ in false }
+        #expect(HelperPreferencePolicy.evaluate(domain: "com.github.bootstrapmate", key: "headers", kind: .string, isForced: notForced) == .unknownKey)
+        #expect(HelperPreferencePolicy.evaluate(domain: "com.github.bootstrapmate", key: "headers", kind: nil, isForced: notForced) == .unknownKey)
+    }
+
+    @Test("Recording every successful write leaves nothing unsaved")
+    func recordClearsPending() {
+        var saved = BootstrapPreferenceSnapshot()
+        var edited = saved
+        edited.url = "https://example.invalid/m.json"
+        edited.blurScreen = true
+        edited.dialogIcon = "gearshape"
+        for write in BootstrapPreferenceEdits.writes(from: saved, to: edited, isManaged: notManaged) {
+            BootstrapPreferenceEdits.record(write, into: &saved)
+        }
+        #expect(saved == edited)
+        #expect(BootstrapPreferenceEdits.writes(from: saved, to: edited, isManaged: notManaged).isEmpty)
+    }
+
+    @Test("A failed write stays pending, and reverting to the saved values clears it")
+    func failedWriteStaysPending() {
+        let saved = BootstrapPreferenceSnapshot()
+        var edited = saved
+        edited.reboot = true
+        edited.dryRun = true
+        var applied = saved
+        BootstrapPreferenceEdits.record(.bool("reboot", true), into: &applied)
+        #expect(BootstrapPreferenceEdits.writes(from: applied, to: edited, isManaged: notManaged) == [.bool("dryRun", true)])
+        #expect(BootstrapPreferenceEdits.writes(from: applied, to: applied, isManaged: notManaged).isEmpty)
+    }
+
+    @Test("The helper's admin right is the system administrator right")
+    func adminRight() {
+        #expect(kHelperAdminRight == "system.privilege.admin")
+    }
+}
+
+@Suite("Run argument policy")
+struct HelperRunPolicyTests {
+    @Test("A run with the machine's settings needs no administrator")
+    func savedSettingsRun() {
+        #expect(!HelperRunPolicy.requiresAdmin([]))
+        #expect(!HelperRunPolicy.requiresAdmin(["--verbose"]))
+        #expect(!HelperRunPolicy.requiresAdmin(["--verbose", "--dry-run"]))
+    }
+
+    @Test("Any argument that changes the source, credentials or behaviour needs an administrator")
+    func customArgumentsNeedAdmin() {
+        #expect(HelperRunPolicy.requiresAdmin(["--verbose", "--jsonurl", "https://example.invalid/m.json"]))
+        #expect(HelperRunPolicy.requiresAdmin(["--headers", "Bearer x"]))
+        #expect(HelperRunPolicy.requiresAdmin(["--no-follow-redirects"]))
+        #expect(HelperRunPolicy.requiresAdmin(["--allow-unsigned"]))
+        #expect(HelperRunPolicy.requiresAdmin(["--reboot"]))
+        #expect(HelperRunPolicy.requiresAdmin(["--network-timeout", "30"]))
+    }
+
+    @Test("A value that looks like a harmless flag does not hide the option before it")
+    func optionValueCannotLaunderFlag() {
+        #expect(HelperRunPolicy.requiresAdmin(["--dialog-title", "--verbose"]))
     }
 }

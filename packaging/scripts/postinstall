@@ -38,6 +38,38 @@ launchctl_run() {
     /bin/launchctl "$@"
 }
 
+# Replace an idle job and verify that launchd loaded the app in the right role. The
+# one-shot provisioning job can finish and remove itself before print runs.
+reload_daemon() {
+    local label="$1" plist="$2" one_shot="$3" program="$4" role="$5"
+    local attempt output loaded bootstrapped
+    launchctl_run bootout "system/${label}" 2>/dev/null || true
+    if [[ -n "${ROOT}" ]]; then
+        launchctl_run bootstrap system "${plist}"
+        return
+    fi
+    for attempt in {1..10}; do
+        bootstrapped=false
+        if output=$(launchctl_run bootstrap system "${plist}" 2>&1); then
+            bootstrapped=true
+        fi
+        loaded=$(launchctl_run print "system/${label}" 2>/dev/null || true)
+        if [[ "${loaded}" == *"program = ${program}"$'\n'* &&
+              "${loaded}" == *"arguments = {"$'\n\t\t'"${program}"$'\n\t\t'"${role}"$'\n\t}'* ]]; then
+            log "LaunchDaemon ready: ${label}"
+            return 0
+        fi
+        if [[ "${one_shot}" == true && "${bootstrapped}" == true && -z "${loaded}" && ! -e "${plist}" ]]; then
+            log "One-shot LaunchDaemon removed its plist after successful bootstrap: ${label}"
+            return 0
+        fi
+        log "${label}: registration attempt ${attempt} did not load the expected app command: ${output}"
+        if (( attempt < 10 )); then sleep 1; fi
+    done
+    log "ERROR: Required LaunchDaemon unavailable: ${label}"
+    return 1
+}
+
 log "=== BootstrapMate postinstall started ==="
 
 APP_PATH="${ROOT}/Applications/Utilities/Managed Bootstrap Install.app"
@@ -96,57 +128,41 @@ if [[ -x "${BINARY_PATH}" ]]; then
         log "ERROR: Symlink is not executable!"
     fi
     
-    # Set permissions on LaunchDaemon
-    if [[ -f "${LAUNCHDAEMON_PATH}" ]]; then
+    # Prepare the persistent XPC job before starting one-shot provisioning.
+    HELPER_LABEL="com.github.bootstrapmate.helper"
+    HELPER_LD_PATH="${APP_PATH}/Contents/Library/LaunchDaemons/${HELPER_LABEL}.plist"
+    HELPER_SYSTEM_PLIST="${ROOT}/Library/LaunchDaemons/${HELPER_LABEL}.plist"
+    # launchd runs these jobs from the boot volume.
+    INSTALLED_BINARY="${BINARY_PATH#${ROOT}}"
+    if [[ ! -f "${HELPER_LD_PATH}" ]]; then
+        log "ERROR: Privileged LaunchDaemon plist not found: ${HELPER_LD_PATH}"
+        exit 1
+    fi
+    HELPER_STAGE=$(mktemp "${HELPER_SYSTEM_PLIST}.XXXXXX")
+    trap 'rm -f "${HELPER_STAGE}"' EXIT
+    cp "${HELPER_LD_PATH}" "${HELPER_STAGE}"
+    /usr/libexec/PlistBuddy -c "Delete :BundleProgram" "${HELPER_STAGE}"
+    /usr/libexec/PlistBuddy -c "Set :ProgramArguments:0 ${INSTALLED_BINARY}" "${HELPER_STAGE}"
+    /usr/bin/plutil -lint "${HELPER_STAGE}" >/dev/null
+    chmod 644 "${HELPER_STAGE}"
+    chown root:wheel "${HELPER_STAGE}" 2>/dev/null || [[ -n "${ROOT}" ]]
+    mv -f "${HELPER_STAGE}" "${HELPER_SYSTEM_PLIST}"
+    trap - EXIT
+    reload_daemon "${HELPER_LABEL}" "${HELPER_SYSTEM_PLIST}" false "${INSTALLED_BINARY}" --helper || exit 1
+
+    # A running provisioning job finishes using the binary it started with.
+    # The next policy run loads the replacement.
+    if bootstrap_run_in_progress; then
+        log "A BootstrapMate run is in progress (pid $(bootstrap_run_pid)); leaving it running and not reloading the LaunchDaemon"
+    else
+        if [[ ! -f "${LAUNCHDAEMON_PATH}" ]]; then
+            log "ERROR: LaunchDaemon plist not found: ${LAUNCHDAEMON_PATH}"
+            exit 1
+        fi
         chmod 644 "${LAUNCHDAEMON_PATH}"
         chown root:wheel "${LAUNCHDAEMON_PATH}" 2>/dev/null || [[ -n "${ROOT}" ]]
-        log "LaunchDaemon permissions set"
-        
-        # Never boot out a run in progress: bootout sends it SIGTERM, which
-        # cuts a provisioning or baseline run off halfway. A running job keeps
-        # going on the binary it started with and removes its own daemon when it
-        # finishes; the next policy run loads the new one.
-        if bootstrap_run_in_progress; then
-            log "A BootstrapMate run is in progress (pid $(bootstrap_run_pid)); leaving it running and not reloading the LaunchDaemon"
-        else
-            # Boot out any previously loaded, idle job first: launchctl load
-            # no-ops when the label is already loaded, which on an upgrade would
-            # leave launchd pointing at the old executable path. Boot out, then load.
-            log "Loading LaunchDaemon..."
-            launchctl_run bootout system/com.github.bootstrapmate 2>/dev/null || true
-            launchctl_run load -w "${LAUNCHDAEMON_PATH}" 2>&1 | tee -a "${POSTINSTALL_LOG}" || log "launchctl load returned non-zero"
-            log "LaunchDaemon load attempted"
-        fi
-    else
-        log "ERROR: LaunchDaemon plist not found: ${LAUNCHDAEMON_PATH}"
-    fi
-    
-    log "BootstrapMate installed successfully"
-
-    # Register the XPC privileged helper daemon via SMAppService
-    # The helper plist is embedded at Contents/Library/LaunchDaemons/
-    # inside the app bundle. SMAppService reads it from there on macOS 13+.
-    HELPER_LD_PATH="${APP_PATH}/Contents/Library/LaunchDaemons/com.github.bootstrapmate.helper.plist"
-    HELPER_SYSTEM_PLIST="${ROOT}/Library/LaunchDaemons/com.github.bootstrapmate.helper.plist"
-    # launchd runs the helper from the boot volume, so its path never carries
-    # the test root.
-    HELPER_BINARY="${APP_PATH#${ROOT}}/Contents/MacOS/BootstrapMateHelper"
-    if [[ -f "${HELPER_LD_PATH}" ]]; then
-        log "Helper LaunchDaemon plist found at ${HELPER_LD_PATH}"
-        # Copy plist and convert BundleProgram to ProgramArguments for launchd
-        cp "${HELPER_LD_PATH}" "${HELPER_SYSTEM_PLIST}"
-        # Remove the BundleProgram key (SMAppService-only) and add ProgramArguments
-        /usr/libexec/PlistBuddy -c "Delete :BundleProgram" "${HELPER_SYSTEM_PLIST}" 2>/dev/null || true
-        /usr/libexec/PlistBuddy -c "Add :ProgramArguments array" "${HELPER_SYSTEM_PLIST}" 2>/dev/null || true
-        /usr/libexec/PlistBuddy -c "Add :ProgramArguments:0 string ${HELPER_BINARY}" "${HELPER_SYSTEM_PLIST}" 2>/dev/null || true
-        chmod 644 "${HELPER_SYSTEM_PLIST}"
-        chown root:wheel "${HELPER_SYSTEM_PLIST}" 2>/dev/null || [[ -n "${ROOT}" ]]
-        # Unload if previously loaded, then bootstrap
-        launchctl_run bootout system/com.github.bootstrapmate.helper 2>/dev/null || true
-        launchctl_run bootstrap system "${HELPER_SYSTEM_PLIST}" 2>&1 | tee -a "${POSTINSTALL_LOG}" || log "helper launchctl bootstrap returned non-zero (may already be loaded)"
-        log "Helper daemon registration attempted"
-    else
-        log "WARNING: Helper LaunchDaemon plist not found: ${HELPER_LD_PATH}"
+        launchctl_run enable system/com.github.bootstrapmate
+        reload_daemon com.github.bootstrapmate "${LAUNCHDAEMON_PATH}" true "${INSTALLED_BINARY}" --cli || exit 1
     fi
 
     # Remove the pre-rename app last, once the new binary is in place and both
