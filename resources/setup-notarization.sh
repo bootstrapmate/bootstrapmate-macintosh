@@ -1,15 +1,15 @@
 #!/bin/zsh
 
-# BootstrapMate Notarization Environment Setup - ECUAD Specific
+# BootstrapMate Notarization Environment Setup
 # Sources Apple notarization credentials from Azure Key Vault
 #
-# **NOTE:** This is specific to Example Organisation. For other organizations,
-# set environment variables directly or create your own credential fetching script.
+# Set NOTARIZATION_KEY_VAULT to the vault holding the credentials. AZURE_TENANT_ID
+# and AZURE_SUBSCRIPTION_ID are optional. Otherwise set the variables below directly.
 #
 # Usage:
 #   source setup-notarization.sh
 #
-# Generic alternative (for non-ECUAD users):
+# Generic alternative (without Key Vault):
 #   export NOTARIZATION_APPLE_ID="your@apple.id"
 #   export NOTARIZATION_PASSWORD="xxxx-xxxx-xxxx-xxxx"
 #   export NOTARIZATION_TEAM_ID="YOURTEAMID"
@@ -32,9 +32,14 @@ YELLOW='\033[1;33m'
 NC='\033[0m'
 
 # Key Vault configuration
-KEY_VAULT_NAME="munki-repo-secrets"
-SUBSCRIPTION_ID="59d35012-b593-4b2f-bd50-28e666ed12f7"
-TENANT_ID="d22686a0-c1be-48e0-8f91-5bdd033f7dad"
+KEY_VAULT_NAME="${NOTARIZATION_KEY_VAULT:-}"
+SUBSCRIPTION_ID="${AZURE_SUBSCRIPTION_ID:-}"
+TENANT_ID="${AZURE_TENANT_ID:-}"
+
+if [[ -z "$KEY_VAULT_NAME" ]]; then
+    echo -e "${RED}Error: set NOTARIZATION_KEY_VAULT to your Key Vault name${NC}"
+    return 1
+fi
 
 # Check Azure CLI
 if ! command -v az &> /dev/null; then
@@ -46,14 +51,20 @@ fi
 # Check login status
 if ! az account show &> /dev/null 2>&1; then
     echo -e "${YELLOW}Not logged in to Azure. Attempting login...${NC}"
-    az login --tenant "$TENANT_ID" || {
+    if [[ -n "$TENANT_ID" ]]; then
+        az login --tenant "$TENANT_ID"
+    else
+        az login
+    fi || {
         echo -e "${RED}Azure login failed${NC}"
         return 1
     }
 fi
 
 # Set subscription
-az account set --subscription "$SUBSCRIPTION_ID" 2>/dev/null || true
+if [[ -n "$SUBSCRIPTION_ID" ]]; then
+    az account set --subscription "$SUBSCRIPTION_ID" 2>/dev/null || true
+fi
 
 # Fetch secrets
 echo -e "${GREEN}Fetching notarization credentials from Key Vault...${NC}"
@@ -68,9 +79,9 @@ export NOTARIZATION_PASSWORD=$(az keyvault secret show \
     --name "NotarizationPassword" \
     --query "value" -o tsv 2>/dev/null)
 
-export NOTARIZATION_TEAM_ID="TEAMID0000"  # ECUAD Team ID
+export NOTARIZATION_TEAM_ID="TEAMID0000"  # replace with your Apple Team ID
 
-# ECUAD-specific signing identities
+# Signing identities: replace with your own
 export SIGNING_IDENTITY_APP="Developer ID Application: Example Organisation (TEAMID0000)"
 export SIGNING_IDENTITY_PKG="Developer ID Installer: Example Organisation (TEAMID0000)"
 export BUNDLE_ID="ca.ecuad.macadmin.bootstrapmate"

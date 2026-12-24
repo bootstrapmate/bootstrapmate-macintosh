@@ -177,8 +177,8 @@ else
     log "DNS: Not resolving - may affect downloads"
 fi
 
-# Check Azure Storage (where packages are hosted)
-if curl -s --head --connect-timeout 5 "https://cimiancloudstorage.blob.core.windows.net" &>/dev/null; then
+# Check the package host; set REPO_URL to where your packages are hosted
+if curl -s --head --connect-timeout 5 "${REPO_URL:-https://example.com}" &>/dev/null; then
     log "Azure Storage: Reachable"
 else
     log "Azure Storage: Not reachable - package downloads may fail"
