@@ -53,21 +53,29 @@ public class CleanupManager {
         }
     }
 
+    /// Asks macOS to restart. Replaceable so a test can see when the restart
+    /// is issued without restarting the Mac.
+    public var restartCommand: () -> Void = {
+        let script = """
+        /usr/bin/osascript -e 'tell application "System Events" to restart'
+        """
+        let task = Process()
+        task.launchPath = "/bin/bash"
+        task.arguments = ["-c", script]
+        do {
+            try task.run()
+            task.waitUntilExit()
+        } catch {
+            Logger.log("Failed to trigger reboot: \(error.localizedDescription)")
+        }
+    }
+
     public func triggerReboot(after seconds: Int) {
         Logger.log("Triggering reboot in \(seconds) seconds.")
-        DispatchQueue.global().asyncAfter(deadline: .now() + .seconds(seconds)) {
-            let script = """
-            /usr/bin/osascript -e 'tell application "System Events" to restart'
-            """
-            let task = Process()
-            task.launchPath = "/bin/bash"
-            task.arguments = ["-c", script]
-            do {
-                try task.run()
-            } catch {
-                Logger.log("Failed to trigger reboot: \(error.localizedDescription)")
-            }
-        }
+        // Waits here: the caller exits as soon as this returns, and a restart
+        // queued for later would be lost with the process.
+        Thread.sleep(forTimeInterval: TimeInterval(seconds))
+        restartCommand()
     }
 
     public func removeLaunchDaemon(identifier: String) {

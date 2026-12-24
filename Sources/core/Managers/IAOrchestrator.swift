@@ -253,17 +253,18 @@ public final class IAOrchestrator {
             CleanupManager.shared.cleanCache()
         }
 
-        // Handle reboot
+        // Close the session before cleanup: booting the daemon out signals this
+        // process, and a summary written afterwards never reaches the log.
+        // A failed preflight means the run did nothing it was asked to.
+        Logger.writeSessionSummary(status: preflightFailed ? "failed" : nil)
+
+        // Handle reboot, before cleanup: finishRun ends this process.
         // A baseline run lands on a machine someone is using — never reboot it.
         if reboot && success && !baseline {
             Logger.info("Reboot requested, triggering in 5 seconds...")
             CleanupManager.shared.triggerReboot(after: 5)
         }
-        
-        // Close the session before cleanup: booting the daemon out signals this
-        // process, and a summary written afterwards never reaches the log.
-        // A failed preflight means the run did nothing it was asked to.
-        Logger.writeSessionSummary(status: preflightFailed ? "failed" : nil)
+
         finishRun()
         return success
     }

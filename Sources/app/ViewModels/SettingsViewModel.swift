@@ -254,9 +254,10 @@ final class SettingsViewModel {
         var args: [String] = []
         if !jsonUrl.isEmpty { args.append(contentsOf: ["--jsonurl", jsonUrl]) }
         if !followRedirects { args.append("--no-follow-redirects") }
-        if dryRun { args.append("--dry-run") }
-        if reboot { args.append("--reboot") }
-        if silentMode { args.append("--silent") }
+        // Both ways, so turning one off here also overrides a saved "on".
+        args.append(dryRun ? "--dry-run" : "--no-dry-run")
+        args.append(reboot ? "--reboot" : "--no-reboot")
+        args.append(silentMode ? "--silent" : "--no-silent")
         if !enableDialog { args.append("--no-dialog") }
         if !dialogTitle.isEmpty && dialogTitle != "Setting up your Mac" {
             args.append(contentsOf: ["--dialog-title", dialogTitle])

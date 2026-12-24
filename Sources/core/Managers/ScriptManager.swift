@@ -153,16 +153,15 @@ public final class ScriptManager {
         
         do {
             try task.run()
-            task.waitUntilExit()
         } catch {
             Logger.error("Could not run script: \(error.localizedDescription)")
             return -1
         }
-        
+
+        let (outputData, errorData) = drain(outputPipe, errorPipe)
+        task.waitUntilExit()
+
         // Log output
-        let outputData = outputPipe.fileHandleForReading.readDataToEndOfFile()
-        let errorData = errorPipe.fileHandleForReading.readDataToEndOfFile()
-        
         Logger.output(
             from: item.file,
             stdout: String(data: outputData, encoding: .utf8),
@@ -180,6 +179,21 @@ public final class ScriptManager {
         return exitCode
     }
     
+    /// Reads both pipes to the end, at the same time. Call it before waiting
+    /// for the script: one that writes more than a pipe holds blocks until it
+    /// is read, on whichever of the two is full.
+    private func drain(_ output: Pipe, _ error: Pipe) -> (Data, Data) {
+        nonisolated(unsafe) var errorData = Data()
+        let errorRead = DispatchGroup()
+        let errorHandle = error.fileHandleForReading
+        DispatchQueue.global().async(group: errorRead) {
+            errorData = errorHandle.readDataToEndOfFile()
+        }
+        let outputData = output.fileHandleForReading.readDataToEndOfFile()
+        errorRead.wait()
+        return (outputData, errorData)
+    }
+
     /// Run a script in the console user's context.
     ///
     /// `launchctl asuser` only moves the process into the target user's GUI
@@ -245,11 +259,7 @@ public final class ScriptManager {
             return false
         }
 
-        // Drain the pipes before waiting: a script that writes more than the
-        // pipe buffer holds would otherwise block forever on a full pipe with
-        // waitUntilExit() never returning.
-        let outputData = outputPipe.fileHandleForReading.readDataToEndOfFile()
-        let errorData = errorPipe.fileHandleForReading.readDataToEndOfFile()
+        let (outputData, errorData) = drain(outputPipe, errorPipe)
         task.waitUntilExit()
 
         // Log output

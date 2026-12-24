@@ -291,6 +291,11 @@ public final class Logger {
         shared?.session?.finish(status: status)
     }
 
+    /// Turns console output off or on once the effective setting is known.
+    public static func setSilentMode(_ silent: Bool) {
+        shared?.silentMode = silent
+    }
+
     /// Records the mode the preflight chose: skip, baseline or provisioning.
     public static func setRunType(_ runType: String) {
         shared?.writeToFile(level: .info, "Run type: \(runType)")
