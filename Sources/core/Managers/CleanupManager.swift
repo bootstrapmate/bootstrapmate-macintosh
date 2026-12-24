@@ -12,7 +12,7 @@ public class CleanupManager {
     public func registerLaunchDaemon(identifier: String, executablePath: String) throws {
         let plistContent: [String: Any] = [
             "Label": identifier,
-            "ProgramArguments": [executablePath],
+            "ProgramArguments": [executablePath, "--cli"],
             "RunAtLoad": true,
             "KeepAlive": false
         ]

@@ -684,6 +684,23 @@ public final class IAOrchestrator {
 
 // MARK: - Cleanup Registration
 
+/// Set once a finished session starts booting its own LaunchDaemon out. The
+/// bootout sends this process SIGTERM, and the SIGTERM handler reads this to
+/// tell that expected signal from a real interruption.
+public enum SessionTeardown {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var started = false
+
+    public static var isUnderway: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return started
+    }
+
+    public static func begin() {
+        lock.lock(); started = true; lock.unlock()
+    }
+}
+
 public func registerCleanupTasks() {
     // One-shot teardown: the bootstrap daemon removes itself when the run
     // completes so launchd never re-runs it. The plist file is deleted first
@@ -712,6 +729,7 @@ public func registerCleanupTasks() {
     // child survives via AbandonProcessGroup. Fall back to the legacy
     // `launchctl remove` when bootout throws OR exits non-zero (older launchctl,
     // domain/permission issues) so the daemon never lingers loaded.
+    SessionTeardown.begin()
     var bootedOut = false
     let bootout = Process()
     bootout.launchPath = "/bin/launchctl"

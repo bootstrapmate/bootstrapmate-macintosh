@@ -15,9 +15,11 @@ public enum HelperPreferencePolicy {
     public static let domain = BootstrapMateConstants.daemonIdentifier
 
     /// The keys the Prefs window saves, and the type each one takes.
+    ///
+    /// `headers` is deliberately absent: the authorization header is a secret
+    /// that only a configuration profile sets, so the helper refuses to write it.
     public static let allowedKeys: [String: ValueKind] = [
         "url": .string,
-        "headers": .string,
         "followRedirects": .bool,
         "reboot": .bool,
         "silentMode": .bool,
@@ -70,5 +72,22 @@ public enum HelperPreferencePolicy {
     public static func managedFileSetsKey(_ key: String, path: String) -> Bool {
         guard let dict = NSDictionary(contentsOfFile: path) else { return false }
         return dict[key] != nil
+    }
+}
+
+/// Decides whether a run the helper starts needs an administrator.
+///
+/// The runner reads the machine's saved settings itself, so a run with no
+/// arguments, or only the flags below, does what the machine is already set
+/// to do and any user may start it. Every other argument changes where
+/// BootstrapMate fetches from, how it authenticates or what it does, so the
+/// helper accepts it only with an administrator's authorization. The helper
+/// makes this decision from the arguments it receives, never from the client.
+public enum HelperRunPolicy {
+    /// Flags that only add logging or keep the Mac unchanged.
+    public static let harmlessArguments: Set<String> = ["--verbose", "--dry-run"]
+
+    public static func requiresAdmin(_ arguments: [String]) -> Bool {
+        arguments.contains { !harmlessArguments.contains($0) }
     }
 }
