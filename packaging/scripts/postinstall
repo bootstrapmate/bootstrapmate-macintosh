@@ -4,31 +4,99 @@
 
 set -e
 
+# BOOTSTRAPMATE_TEST_ROOT runs this script against a scratch directory instead
+# of the boot volume: every path is prefixed with it and launchd is left alone.
+# The installer never sets it.
+ROOT="${BOOTSTRAPMATE_TEST_ROOT:-}"
+POSTINSTALL_LOG="${ROOT}/tmp/bootstrapmate-postinstall.log"
+
 # Debug logging function
 log() {
-    echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" | tee -a /tmp/bootstrapmate-postinstall.log
+    echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" | tee -a "${POSTINSTALL_LOG}"
+}
+
+# PID of the running bootstrap job, if any. Under a test root the
+# BOOTSTRAPMATE_TEST_RUNNING_PID variable stands in for launchd.
+bootstrap_run_pid() {
+    if [[ -n "${ROOT}" ]]; then
+        echo "${BOOTSTRAPMATE_TEST_RUNNING_PID:-}"
+        return 0
+    fi
+    /bin/launchctl print system/com.github.bootstrapmate 2>/dev/null | awk '$1 == "pid" && $2 == "=" {print $3; exit}'
+}
+
+bootstrap_run_in_progress() {
+    [[ -n "$(bootstrap_run_pid)" ]]
+}
+
+# launchctl, skipped under a test root so a test never touches the real jobs.
+launchctl_run() {
+    if [[ -n "${ROOT}" ]]; then
+        log "(test root) skipped: launchctl $*"
+        return 0
+    fi
+    /bin/launchctl "$@"
+}
+
+# Replace an idle job and verify that launchd loaded the app in the right role. The
+# one-shot provisioning job can finish and remove itself before print runs.
+reload_daemon() {
+    local label="$1" plist="$2" one_shot="$3" program="$4" role="$5"
+    local attempt output loaded bootstrapped
+    launchctl_run bootout "system/${label}" 2>/dev/null || true
+    if [[ -n "${ROOT}" ]]; then
+        launchctl_run bootstrap system "${plist}"
+        return
+    fi
+    for attempt in {1..10}; do
+        bootstrapped=false
+        if output=$(launchctl_run bootstrap system "${plist}" 2>&1); then
+            bootstrapped=true
+        fi
+        loaded=$(launchctl_run print "system/${label}" 2>/dev/null || true)
+        if [[ "${loaded}" == *"program = ${program}"$'\n'* &&
+              "${loaded}" == *"arguments = {"$'\n\t\t'"${program}"$'\n\t\t'"${role}"$'\n\t}'* ]]; then
+            log "LaunchDaemon ready: ${label}"
+            return 0
+        fi
+        if [[ "${one_shot}" == true && "${bootstrapped}" == true && -z "${loaded}" && ! -e "${plist}" ]]; then
+            log "One-shot LaunchDaemon removed its plist after successful bootstrap: ${label}"
+            return 0
+        fi
+        log "${label}: registration attempt ${attempt} did not load the expected app command: ${output}"
+        if (( attempt < 10 )); then sleep 1; fi
+    done
+    log "ERROR: Required LaunchDaemon unavailable: ${label}"
+    return 1
 }
 
 log "=== BootstrapMate postinstall started ==="
 
-APP_PATH="/Applications/Utilities/BootstrapMate.app"
+APP_PATH="${ROOT}/Applications/Utilities/Managed Bootstrap Install.app"
+# The app was BootstrapMate.app before the rename; an upgrade removes it.
+LEGACY_APP_PATH="${ROOT}/Applications/Utilities/BootstrapMate.app"
 BINARY_PATH="${APP_PATH}/Contents/MacOS/managedbootstrapinstall"
-SYMLINK_DIR="/usr/local/bootstrapmate"
+SYMLINK_DIR="${ROOT}/usr/local/bootstrapmate"
 SYMLINK_PATH="${SYMLINK_DIR}/managedbootstrapinstall"
-LAUNCHDAEMON_PATH="/Library/LaunchDaemons/com.github.bootstrapmate.plist"
+# On PATH, the way other management tools expose a CLI that lives in an app bundle.
+PATH_SYMLINK="${ROOT}/usr/local/bin/managedbootstrapinstall"
+LAUNCHDAEMON_PATH="${ROOT}/Library/LaunchDaemons/com.github.bootstrapmate.plist"
 
 # Managed Bootstrap directory structure
-MANAGED_DIR="/Library/Managed Bootstrap"
+MANAGED_DIR="${ROOT}/Library/Managed Bootstrap"
 LOG_DIR="${MANAGED_DIR}/logs"
 CACHE_DIR="${MANAGED_DIR}/cache"
 
 log "Creating directories..."
 
-# Create Managed Bootstrap directories FIRST (before daemon can start)
-mkdir -p "${LOG_DIR}"
-chmod 755 "${LOG_DIR}"
-mkdir -p "${CACHE_DIR}"
-chmod 755 "${CACHE_DIR}"
+# Create Managed Bootstrap directories FIRST (before daemon can start).
+# BootstrapMate runs as root and acts on what it finds here (state, the
+# install ledger, cached payloads), so the whole tree is root:wheel and
+# writable by root alone, including anything an earlier build left behind.
+mkdir -p "${LOG_DIR}" "${CACHE_DIR}"
+chown -R root:wheel "${MANAGED_DIR}" 2>/dev/null || [[ -n "${ROOT}" ]]
+chmod -R go-w "${MANAGED_DIR}"
+chmod 755 "${MANAGED_DIR}" "${LOG_DIR}" "${CACHE_DIR}"
 
 log "Directories created: LOG_DIR=${LOG_DIR}, CACHE_DIR=${CACHE_DIR}"
 
@@ -37,13 +105,16 @@ if [[ -x "${BINARY_PATH}" ]]; then
     log "Binary found: ${BINARY_PATH}"
     
     # Get binary info
-    log "Binary architecture: $(file ${BINARY_PATH})"
+    log "Binary architecture: $(file "${BINARY_PATH}")"
     
     # Create symlink directory and symlink
     rm -f "${SYMLINK_DIR}/.placeholder" 2>/dev/null || true
     mkdir -p "${SYMLINK_DIR}"
     ln -sf "${BINARY_PATH}" "${SYMLINK_PATH}"
     log "Symlink created: ${SYMLINK_PATH} -> ${BINARY_PATH}"
+    mkdir -p "$(dirname "${PATH_SYMLINK}")"
+    ln -sf "${BINARY_PATH}" "${PATH_SYMLINK}"
+    log "Symlink created: ${PATH_SYMLINK} -> ${BINARY_PATH}"
 
     # Hard cut: drop the legacy installapplications symlink from prior versions
     rm -f "${SYMLINK_DIR}/installapplications" 2>/dev/null || true
@@ -57,47 +128,49 @@ if [[ -x "${BINARY_PATH}" ]]; then
         log "ERROR: Symlink is not executable!"
     fi
     
-    # Set permissions on LaunchDaemon
-    if [[ -f "${LAUNCHDAEMON_PATH}" ]]; then
-        chmod 644 "${LAUNCHDAEMON_PATH}"
-        chown root:wheel "${LAUNCHDAEMON_PATH}"
-        log "LaunchDaemon permissions set"
-        
-        # Boot out any previously loaded job first: launchctl load no-ops when the
-        # label is already loaded, which on an upgrade would leave launchd pointing
-        # at the old executable path (the binary was renamed). Boot out, then load.
-        log "Loading LaunchDaemon..."
-        /bin/launchctl bootout system/com.github.bootstrapmate 2>/dev/null || true
-        /bin/launchctl load -w "${LAUNCHDAEMON_PATH}" 2>&1 | tee -a /tmp/bootstrapmate-postinstall.log || log "launchctl load returned non-zero"
-        log "LaunchDaemon load attempted"
-    else
-        log "ERROR: LaunchDaemon plist not found: ${LAUNCHDAEMON_PATH}"
+    # Prepare the persistent XPC job before starting one-shot provisioning.
+    HELPER_LABEL="com.github.bootstrapmate.helper"
+    HELPER_LD_PATH="${APP_PATH}/Contents/Library/LaunchDaemons/${HELPER_LABEL}.plist"
+    HELPER_SYSTEM_PLIST="${ROOT}/Library/LaunchDaemons/${HELPER_LABEL}.plist"
+    # launchd runs these jobs from the boot volume.
+    INSTALLED_BINARY="${BINARY_PATH#${ROOT}}"
+    if [[ ! -f "${HELPER_LD_PATH}" ]]; then
+        log "ERROR: Privileged LaunchDaemon plist not found: ${HELPER_LD_PATH}"
+        exit 1
     fi
-    
-    log "BootstrapMate installed successfully"
+    HELPER_STAGE=$(mktemp "${HELPER_SYSTEM_PLIST}.XXXXXX")
+    trap 'rm -f "${HELPER_STAGE}"' EXIT
+    cp "${HELPER_LD_PATH}" "${HELPER_STAGE}"
+    /usr/libexec/PlistBuddy -c "Delete :BundleProgram" "${HELPER_STAGE}"
+    /usr/libexec/PlistBuddy -c "Set :ProgramArguments:0 ${INSTALLED_BINARY}" "${HELPER_STAGE}"
+    /usr/bin/plutil -lint "${HELPER_STAGE}" >/dev/null
+    chmod 644 "${HELPER_STAGE}"
+    chown root:wheel "${HELPER_STAGE}" 2>/dev/null || [[ -n "${ROOT}" ]]
+    mv -f "${HELPER_STAGE}" "${HELPER_SYSTEM_PLIST}"
+    trap - EXIT
+    reload_daemon "${HELPER_LABEL}" "${HELPER_SYSTEM_PLIST}" false "${INSTALLED_BINARY}" --helper || exit 1
 
-    # Register the XPC privileged helper daemon via SMAppService
-    # The helper plist is embedded at Contents/Library/LaunchDaemons/
-    # inside the app bundle. SMAppService reads it from there on macOS 13+.
-    HELPER_LD_PATH="${APP_PATH}/Contents/Library/LaunchDaemons/com.github.bootstrapmate.helper.plist"
-    HELPER_SYSTEM_PLIST="/Library/LaunchDaemons/com.github.bootstrapmate.helper.plist"
-    HELPER_BINARY="${APP_PATH}/Contents/MacOS/BootstrapMateHelper"
-    if [[ -f "${HELPER_LD_PATH}" ]]; then
-        log "Helper LaunchDaemon plist found at ${HELPER_LD_PATH}"
-        # Copy plist and convert BundleProgram to ProgramArguments for launchd
-        cp "${HELPER_LD_PATH}" "${HELPER_SYSTEM_PLIST}"
-        # Remove the BundleProgram key (SMAppService-only) and add ProgramArguments
-        /usr/libexec/PlistBuddy -c "Delete :BundleProgram" "${HELPER_SYSTEM_PLIST}" 2>/dev/null || true
-        /usr/libexec/PlistBuddy -c "Add :ProgramArguments array" "${HELPER_SYSTEM_PLIST}" 2>/dev/null || true
-        /usr/libexec/PlistBuddy -c "Add :ProgramArguments:0 string ${HELPER_BINARY}" "${HELPER_SYSTEM_PLIST}" 2>/dev/null || true
-        chmod 644 "${HELPER_SYSTEM_PLIST}"
-        chown root:wheel "${HELPER_SYSTEM_PLIST}"
-        # Unload if previously loaded, then bootstrap
-        /bin/launchctl bootout system/com.github.bootstrapmate.helper 2>/dev/null || true
-        /bin/launchctl bootstrap system "${HELPER_SYSTEM_PLIST}" 2>&1 | tee -a /tmp/bootstrapmate-postinstall.log || log "helper launchctl bootstrap returned non-zero (may already be loaded)"
-        log "Helper daemon registration attempted"
+    # A running provisioning job finishes using the binary it started with.
+    # The next policy run loads the replacement.
+    if bootstrap_run_in_progress; then
+        log "A BootstrapMate run is in progress (pid $(bootstrap_run_pid)); leaving it running and not reloading the LaunchDaemon"
     else
-        log "WARNING: Helper LaunchDaemon plist not found: ${HELPER_LD_PATH}"
+        if [[ ! -f "${LAUNCHDAEMON_PATH}" ]]; then
+            log "ERROR: LaunchDaemon plist not found: ${LAUNCHDAEMON_PATH}"
+            exit 1
+        fi
+        chmod 644 "${LAUNCHDAEMON_PATH}"
+        chown root:wheel "${LAUNCHDAEMON_PATH}" 2>/dev/null || [[ -n "${ROOT}" ]]
+        launchctl_run enable system/com.github.bootstrapmate
+        reload_daemon com.github.bootstrapmate "${LAUNCHDAEMON_PATH}" true "${INSTALLED_BINARY}" --cli || exit 1
+    fi
+
+    # Remove the pre-rename app last, once the new binary is in place and both
+    # jobs have been booted out of it and reloaded from the new path, so a
+    # Mac is never left with two apps or with none.
+    if [[ -d "${LEGACY_APP_PATH}" ]]; then
+        rm -rf "${LEGACY_APP_PATH}"
+        log "Removed pre-rename app bundle: ${LEGACY_APP_PATH}"
     fi
 else
     log "ERROR: BootstrapMate binary not found at ${BINARY_PATH}"

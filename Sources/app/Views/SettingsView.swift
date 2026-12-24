@@ -2,8 +2,12 @@
 //  SettingsView.swift
 //  BootstrapMate
 //
-//  Main tab with centered app info header and settings below.
-//  Managed settings display a lock icon and are disabled.
+//  Main tab with centered app info header and settings below. Settings a
+//  profile manages are disabled (gray); one banner under the header explains
+//  why, instead of a caption on every field. Only MDM changes those, so the
+//  window offers nothing for them. Every other setting is editable, and Save
+//  asks for an administrator before the helper writes it. When a profile
+//  manages every setting the window is simply read-only, with no Save.
 //
 
 import SwiftUI
@@ -13,6 +17,14 @@ struct SettingsView: View {
     @Bindable var viewModel: SettingsViewModel
     @Environment(XPCClient.self) private var xpcClient
     @State private var showManifestPreview = false
+
+    /// Bound to the first text field so the window opens with nothing
+    /// focused instead of AppKit picking the first control and drawing a ring.
+    @FocusState private var focusedField: Field?
+
+    private enum Field: Hashable {
+        case jsonUrl
+    }
 
     private var marketingVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "–"
@@ -25,34 +37,47 @@ struct SettingsView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 16) {
-                // App info header
                 appInfoHeader
+
+                if viewModel.hasManagedSettings {
+                    ProfileManagedBanner()
+                }
 
                 Divider()
 
-                // Settings in 2x2 grid
-                HStack(alignment: .top, spacing: 20) {
-                    connectionSection
-                    behaviorSection
+                // Two even columns, the same split on every row.
+                Grid(alignment: .topLeading, horizontalSpacing: 20, verticalSpacing: 16) {
+                    GridRow {
+                        connectionSection
+                            .frame(maxWidth: .infinity, alignment: .top)
+                        behaviorSection
+                            .frame(maxWidth: .infinity, alignment: .top)
+                    }
+                    GridRow {
+                        dialogSection
+                            .frame(maxWidth: .infinity, alignment: .top)
+                        advancedSection
+                            .frame(maxWidth: .infinity, alignment: .top)
+                    }
                 }
 
-                HStack(alignment: .top, spacing: 20) {
-                    dialogSection
-                    advancedSection
-                }
+                ServicesSection(
+                    prefixes: ["com.github.bootstrapmate"],
+                    extraDaemonDirectories: [
+                        Bundle.main.bundleURL.appendingPathComponent("Contents/Library/LaunchDaemons").path
+                    ]
+                )
 
-                // Auto-save status
-                HStack {
-                    Spacer()
-                    saveStatusLabel
-                }
-                .padding(.top, 4)
+                saveBar
+                    .padding(.top, 4)
             }
             .padding()
         }
+        .defaultFocus($focusedField, nil)
         .onAppear {
             viewModel.configure(client: xpcClient)
             viewModel.load()
+            DispatchQueue.main.async { focusedField = nil }
         }
     }
 
@@ -66,7 +91,7 @@ struct SettingsView: View {
                 .aspectRatio(contentMode: .fit)
                 .frame(width: 72, height: 72)
 
-            Text("BootstrapMate")
+            Text("Managed Bootstrap Install")
                 .font(.largeTitle.bold())
 
             Text("Enterprise management tools provisioning for automated device setup using manifests.")
@@ -74,17 +99,46 @@ struct SettingsView: View {
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
 
-            HStack(spacing: 16) {
-                Link("Documentation", destination: URL(string: "https://github.com/bootstrapmate/bootstrapmate-macintosh/wiki")!)
-                    .font(.caption)
-                Link("Report Issue", destination: URL(string: "https://github.com/bootstrapmate/bootstrapmate-macintosh/issues")!)
-                    .font(.caption)
-            }
         }
         .padding(.top, 8)
     }
 
-    // MARK: - Auto-Save Status
+    // MARK: - Save
+
+    @ViewBuilder
+    private var saveBar: some View {
+        HStack(spacing: 12) {
+            Text("v\(marketingVersion) (\(buildNumber))")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+
+            Link("Documentation", destination: URL(string: "https://github.com/bootstrapmate/bootstrapmate-macintosh/wiki")!)
+                .font(.caption)
+            Link("Report Issue", destination: URL(string: "https://github.com/bootstrapmate/bootstrapmate-macintosh/issues")!)
+                .font(.caption)
+
+            Spacer()
+            saveStatusLabel
+            if !viewModel.allSettingsManaged {
+                Button("Revert") {
+                    viewModel.revert()
+                }
+                .disabled(!viewModel.hasUnsavedChanges || viewModel.saveStatus == .saving)
+                .help("Discard your changes and show the saved settings")
+
+                Button("Save") {
+                    Task { await viewModel.save() }
+                }
+                .keyboardShortcut("s", modifiers: .command)
+                .buttonStyle(.borderedProminent)
+                .disabled(!viewModel.hasUnsavedChanges || viewModel.saveStatus == .saving)
+                .help("An administrator name and password is needed to save")
+            }
+        }
+    }
+
+    // MARK: - Save Status
 
     @ViewBuilder
     private var saveStatusLabel: some View {
@@ -116,6 +170,7 @@ struct SettingsView: View {
                     HStack(spacing: 6) {
                         TextField("https://example.com/manifest.json", text: $viewModel.jsonUrl)
                             .textFieldStyle(.roundedBorder)
+                            .focused($focusedField, equals: .jsonUrl)
                         Button {
                             viewModel.fetchManifestPreview()
                             showManifestPreview = true
@@ -133,11 +188,25 @@ struct SettingsView: View {
                 }
 
                 settingRow("authorizationHeader", label: "Authorization Header") {
-                    SecureField(
-                        viewModel.hasExistingAuth ? "Token saved — enter new to replace" : "Bearer token or Basic auth",
-                        text: $viewModel.authorizationHeader
-                    )
-                    .textFieldStyle(.roundedBorder)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            switch viewModel.authorizationHeaderState {
+                            case .managed:
+                                Text("Set by profile")
+                                Label("Managed", systemImage: "lock.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            case .set:
+                                Text("Set")
+                            case .notSet:
+                                Text("Not set")
+                            }
+                        }
+                        Text("Set with the headers key in a configuration profile.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .accessibilityElement(children: .combine)
                 }
 
                 settingRow("followRedirects") {
@@ -145,6 +214,7 @@ struct SettingsView: View {
                 }
             }
             .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
         } label: {
             Label("Connection", systemImage: "network")
                 .font(.headline)
@@ -168,7 +238,7 @@ struct SettingsView: View {
                 }
 
                 settingRow("dryRun") {
-                    Toggle("No installer actions performed", isOn: $viewModel.dryRun)
+                    Toggle("Download and verify only; install and run nothing", isOn: $viewModel.dryRun)
                 }
 
                 settingRow("userscriptOnly") {
@@ -211,6 +281,7 @@ struct SettingsView: View {
                 }
             }
             .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
         } label: {
             Label("Dialog", systemImage: "text.bubble")
                 .font(.headline)
@@ -221,19 +292,8 @@ struct SettingsView: View {
     private var advancedSection: some View {
         GroupBox {
             VStack(alignment: .leading, spacing: 12) {
-                settingRow("customInstallPath", label: "Install Path") {
-                    TextField("/Library/Managed Bootstrap", text: $viewModel.customInstallPath)
-                        .textFieldStyle(.roundedBorder)
-                }
-
-                settingRow("daemonIdentifier", label: "Daemon Identifier") {
-                    TextField("com.github.bootstrapmate", text: $viewModel.daemonIdentifier)
-                        .textFieldStyle(.roundedBorder)
-                }
-
-                settingRow("agentIdentifier", label: "Agent Identifier") {
-                    TextField("com.github.bootstrapmate", text: $viewModel.agentIdentifier)
-                        .textFieldStyle(.roundedBorder)
+                settingRow("retainCache") {
+                    Toggle("Keep downloaded payloads after a successful run", isOn: $viewModel.retainCache)
                 }
 
                 settingRow("networkTimeout", label: "Network Timeout") {
@@ -249,6 +309,7 @@ struct SettingsView: View {
                 }
             }
             .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
         } label: {
             Label("Advanced", systemImage: "wrench.and.screwdriver")
                 .font(.headline)
@@ -317,11 +378,6 @@ struct SettingsView: View {
             }
             content()
                 .disabled(managed)
-            if managed {
-                Label("Managed", systemImage: "lock.fill")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
         }
     }
 }

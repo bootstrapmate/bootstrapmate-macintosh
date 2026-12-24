@@ -87,6 +87,7 @@ public final class Logger {
             logsDirectory: logDirectory,
             version: version,
             runType: runType,
+            lastRunPath: Logger.lastRunPath(forLogsDirectory: logDirectory),
             start: sessionStartTime
         )
         self.session = session
@@ -112,7 +113,7 @@ public final class Logger {
         writeToFile(level: .info, "OS: \(ProcessInfo.processInfo.operatingSystemVersionString)")
         writeToFile(level: .info, "Architecture: \(getArchitecture())")
         writeToFile(level: .info, "Working Directory: \(FileManager.default.currentDirectoryPath)")
-        writeToFile(level: .info, "Command Line: \(CommandLine.arguments.joined(separator: " "))")
+        writeToFile(level: .info, "Command Line: \(CommandLineRedaction.redactedCommandLine())")
         writeToFile(level: .info, "Verbose Console: \(verboseConsole)")
         writeToFile(level: .info, "Silent Mode: \(silentMode)")
         if prunedCount > 0 {
@@ -161,16 +162,42 @@ public final class Logger {
     /// Console output captured from a script or installer, one record per
     /// line, tagged `[OUTPUT]` and named for its source so a reader can tell
     /// the tool's own lines from what it ran: stdout at INFO, stderr at WARN.
-    /// Blank lines are dropped by the writer.
+    /// A stderr line that states its own level keeps it, because many scripts
+    /// send all of their logging to stderr: "- INFO - Starting" stays INFO and
+    /// "ERROR: no network" becomes an error. Blank lines are dropped by the writer.
     public static func output(from source: String, stdout: String? = nil, stderr: String? = nil) {
         let name = (source as NSString).lastPathComponent
         if let text = stdout, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             log(level: .info, message: prefixLines(text, with: "[OUTPUT] \(name): "))
         }
         if let text = stderr, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            log(level: .warning, message: prefixLines(text, with: "[OUTPUT] \(name): "))
+            for line in prefixLines(text, with: "").split(separator: "\n") {
+                let line = String(line)
+                log(level: stderrLevel(line), message: "[OUTPUT] \(name): " + line)
+            }
         }
     }
+
+    /// The level for one stderr line: the level word it carries, written in
+    /// capitals the way loggers write them, or WARN when it carries none.
+    /// Lowercase words are ignored so "error: none" in ordinary output is not
+    /// read as a failure.
+    static func stderrLevel(_ line: String) -> LogLevel {
+        let range = NSRange(line.startIndex..., in: line)
+        guard let match = ownLevelPattern.firstMatch(in: line, range: range),
+              let word = Range(match.range(at: 1), in: line) else {
+            return .warning
+        }
+        switch line[word] {
+        case "ERROR", "ERR", "FATAL", "CRITICAL", "FAULT": return .error
+        case "WARN", "WARNING", "WRN": return .warning
+        case "DEBUG", "TRACE", "VERBOSE": return .debug
+        default: return .info
+        }
+    }
+
+    private static let ownLevelPattern = try! NSRegularExpression(
+        pattern: "\\b(ERROR|ERR|FATAL|CRITICAL|FAULT|WARN|WARNING|WRN|INFO|NOTICE|DEBUG|TRACE|VERBOSE)\\b")
 
     static func prefixLines(_ text: String, with prefix: String) -> String {
         return text
@@ -255,11 +282,30 @@ public final class Logger {
         print()
     }
 
-    public static func writeSessionSummary() {
+    /// Closes the session. `status` overrides the outcome worked out from the
+    /// error count; pass "failed" when the run could not do its job at all.
+    public static func writeSessionSummary(status: String? = nil) {
         let duration = shared?.getSessionDuration() ?? 0
         shared?.writeToFile(level: .info, "=== BootstrapMate Session Ended === (Duration: \(String(format: "%.1f", duration))s)")
         shared?.writeToFile(level: .info, "Total Session Duration: \(String(format: "%.2f", duration / 60)) minutes")
-        shared?.session?.finish()
+        shared?.session?.finish(status: status)
+    }
+
+    /// Records the mode the preflight chose: skip, baseline or provisioning.
+    public static func setRunType(_ runType: String) {
+        shared?.writeToFile(level: .info, "Run type: \(runType)")
+        shared?.session?.setRunType(runType)
+    }
+
+    /// Records one item's outcome for the last-run summary.
+    public static func recordItem(_ name: String, stage: RunItemStage, result: RunItemResult, error: String? = nil) {
+        shared?.session?.recordItem(RunItem(name: name, stage: stage, result: result, error: error))
+    }
+
+    /// last-run.json lives beside the logs directory, not inside it, so log
+    /// retention never removes it.
+    static func lastRunPath(forLogsDirectory logs: String) -> String {
+        return ((logs as NSString).deletingLastPathComponent as NSString).appendingPathComponent("last-run.json")
     }
 
     /// The session id of the run in progress, when it has a session directory.

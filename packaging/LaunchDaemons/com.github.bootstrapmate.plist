@@ -6,7 +6,12 @@
     <string>com.github.bootstrapmate</string>
     <key>ProgramArguments</key>
     <array>
-        <string>/Applications/Utilities/BootstrapMate.app/Contents/MacOS/managedbootstrapinstall</string>
+        <string>/Applications/Utilities/Managed Bootstrap Install.app/Contents/MacOS/managedbootstrapinstall</string>
+        <string>--cli</string>
+    </array>
+    <key>AssociatedBundleIdentifiers</key>
+    <array>
+        <string>com.github.bootstrapmate</string>
     </array>
     <key>RunAtLoad</key>
     <true/>

@@ -29,7 +29,7 @@ name: Release
 on:
   workflow_dispatch:
   push:
-    tags: ['v*']
+    tags: ['v*', 'pilot-v*']
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -62,20 +62,30 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "$REF_TYPE" == "tag" ]]; then
-            VERSION="${REF_NAME#v}"
+            VERSION="${REF_NAME#pilot-}"
+            VERSION="${VERSION#v}"
+            if [[ "$REF_NAME" == pilot-v* && ! "$VERSION" =~ ^[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[0-9]{4}$ ]]; then
+              echo "Expected pilot-vYYYY.MM.DD.HHMM, got $REF_NAME" >&2
+              exit 1
+            fi
           else
             VERSION="$(date '+%Y.%m.%d.%H%M')"
           fi
           printf 'version=%s\n' "$VERSION" >> "$GITHUB_OUTPUT"
           echo "Building BootstrapMate $VERSION"
 
-      - name: Build Swift binaries (release, universal)
+      - name: Build Swift binaries (release, arm64)
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
         run: |
           set -euo pipefail
+          # Stamp the release version in as BuildInfo's fallback.
+          sed -i '' "s/value = \".*\"/value = \"$VERSION\"/" Sources/core/Utilities/BuildVersion.swift
+          grep -q "value = \"$VERSION\"" Sources/core/Utilities/BuildVersion.swift
           swift package resolve
-          swift build -c release --arch arm64 --arch x86_64
+          swift build -c release --arch arm64
 
-      - name: Assemble unsigned pkg (CLI + GUI + Helper + icon)
+      - name: Assemble unsigned app package
         id: pkg
         env:
           VERSION: ${{ steps.ver.outputs.version }}
@@ -89,9 +99,9 @@ jobs:
           BUILD_DIR=build
           PKG_ROOT="$BUILD_DIR/pkg-root"
           PACKAGING_DIR=packaging
-          SWIFT_REL=.build/apple/Products/Release
+          SWIFT_REL="$(swift build -c release --arch arm64 --show-bin-path)"
           ACTOOL_OUT="$BUILD_DIR/actool-out"
-          APP="$PKG_ROOT/Applications/Utilities/BootstrapMate.app"
+          APP="$PKG_ROOT/Applications/Utilities/Managed Bootstrap Install.app"
           APP_MACOS="$APP/Contents/MacOS"
           APP_RES="$APP/Contents/Resources"
           APP_HELPER_LD="$APP/Contents/Library/LaunchDaemons"
@@ -101,22 +111,30 @@ jobs:
                    "$PKG_ROOT/Library/LaunchDaemons" "$BUILD_DIR/scripts" \
                    "$PKG_ROOT/usr/local/bootstrapmate" "$ACTOOL_OUT"
 
-          # Binaries (NO codesign -- the Munki pipeline signs downstream).
-          cp "$SWIFT_REL/bootstrapmate"        "$APP_MACOS/managedbootstrapinstall"
-          cp "$SWIFT_REL/BootstrapMateApp"     "$APP_MACOS/BootstrapMateGUI"
-          cp "$SWIFT_REL/BootstrapMateHelper"  "$APP_MACOS/BootstrapMateHelper"
-          chmod 755 "$APP_MACOS/managedbootstrapinstall" "$APP_MACOS/BootstrapMateGUI" "$APP_MACOS/BootstrapMateHelper"
+          install -m 755 "$SWIFT_REL/managedbootstrapinstall" "$APP_MACOS/managedbootstrapinstall"
+          test "$(lipo -archs "$APP_MACOS/managedbootstrapinstall")" = arm64
+
+          # Stamp the real SDK version, or AppKit draws the pre-macOS 26 window
+          # chrome. vtool breaks the linker's ad-hoc signature, so re-sign ad hoc;
+          # the downstream signing replaces it.
+          SDK_VERSION="$(xcrun --show-sdk-version)"
+          for bin in "$APP_MACOS/managedbootstrapinstall"; do
+            vtool -set-build-version macos 14.0 "$SDK_VERSION" -replace -output "$bin.stamped" "$bin"
+            mv "$bin.stamped" "$bin"
+            codesign --force --sign - "$bin"
+            vtool -show-build "$bin" | grep -q "sdk $SDK_VERSION"
+          done
 
           # Info.plist (version placeholders).
           sed -e "s/{{MARKETING_VERSION}}/$MARKETING_VERSION/g" \
               -e "s/{{BUILD_NUMBER}}/$BUILD_NUMBER/g" \
               "$PACKAGING_DIR/resources/Info.plist.template" > "$APP/Contents/Info.plist"
 
-          # Icon: Assets.car (macOS 26+ Liquid Glass) + .icns fallback (13-25).
+          # Icon: Assets.car (macOS 26+ Liquid Glass) + .icns fallback (14-25).
           xcrun actool \
             --compile "$ACTOOL_OUT" \
             --platform macosx \
-            --minimum-deployment-target 13.0 \
+            --minimum-deployment-target 14.0 \
             --app-icon BootstrapMate \
             --output-partial-info-plist "$ACTOOL_OUT/partial-info.plist" \
             --warnings --errors \
@@ -127,13 +145,17 @@ jobs:
           # LaunchDaemons + postinstall.
           cp "$PACKAGING_DIR/LaunchDaemons/com.github.bootstrapmate.plist"        "$PKG_ROOT/Library/LaunchDaemons/"
           cp "$PACKAGING_DIR/LaunchDaemons/com.github.bootstrapmate.helper.plist" "$APP_HELPER_LD/"
-          cp "$PACKAGING_DIR/scripts/postinstall" "$BUILD_DIR/scripts/"
-          chmod +x "$BUILD_DIR/scripts/postinstall"
+          cp "$PACKAGING_DIR/LaunchDaemons/com.github.bootstrapmate.plist" "$APP_HELPER_LD/com.github.bootstrapmate.plist"
+          /usr/libexec/PlistBuddy -c 'Add :BundleProgram string Contents/MacOS/managedbootstrapinstall' "$APP_HELPER_LD/com.github.bootstrapmate.plist"
+          /usr/libexec/PlistBuddy -c 'Set :ProgramArguments:0 managedbootstrapinstall' "$APP_HELPER_LD/com.github.bootstrapmate.plist"
+          cp "$PACKAGING_DIR/scripts/preinstall" "$PACKAGING_DIR/scripts/postinstall" "$BUILD_DIR/scripts/"
+          chmod +x "$BUILD_DIR/scripts/preinstall" "$BUILD_DIR/scripts/postinstall"
           touch "$PKG_ROOT/usr/local/bootstrapmate/.placeholder"
 
           # pkgbuild with relocation + version-check disabled (mirrors the Makefile).
           pkgbuild --analyze --root "$PKG_ROOT" "$BUILD_DIR/component.plist"
-          /usr/libexec/PlistBuddy -c "Set :0:BundleIsRelocatable false"   "$BUILD_DIR/component.plist"
+          /usr/libexec/PlistBuddy -c "Set :0:BundleIsRelocatable false"   "$BUILD_DIR/component.plist" 2>/dev/null || \
+            /usr/libexec/PlistBuddy -c "Add :0:BundleIsRelocatable bool false" "$BUILD_DIR/component.plist"
           /usr/libexec/PlistBuddy -c "Set :0:BundleIsVersionChecked false" "$BUILD_DIR/component.plist"
           PKG="$BUILD_DIR/BootstrapMate-${VERSION}.pkg"
           pkgbuild \
@@ -147,7 +169,8 @@ jobs:
           echo "pkg=$PKG" >> "$GITHUB_OUTPUT"
           echo "--- built (unsigned) ---"
           ls -lh "$PKG"
-          pkgutil --payload-files "$PKG" | grep -E 'BootstrapMate(GUI|Helper)|managedbootstrapinstall' || true
+          app_executables=$(pkgutil --payload-files "$PKG" | grep '/Managed Bootstrap Install.app/Contents/MacOS/' | grep -v '/[.]_')
+          test "$app_executables" = './Applications/Utilities/Managed Bootstrap Install.app/Contents/MacOS/managedbootstrapinstall'
 
       - name: Import Developer ID certificates
         env:
@@ -184,8 +207,7 @@ jobs:
           rm "$key"
 
       # Signs a copy of the payload the unsigned step assembled, so both pkgs
-      # carry identical files. Mirrors the Makefile's sign-binaries, sign-app
-      # and sign-pkg targets.
+      # carry identical files. Mirrors the Makefile's sign-app and sign-pkg targets.
       - name: Assemble signed pkg
         id: signed
         env:
@@ -198,15 +220,9 @@ jobs:
           ROOT="$BUILD_DIR/pkg-root-signed"
           rm -rf "$ROOT"
           ditto "$BUILD_DIR/pkg-root" "$ROOT"
-          APP="$ROOT/Applications/Utilities/BootstrapMate.app"
-          sign() { codesign --force --options runtime --timestamp --keychain "$KEYCHAIN" \
-                     --sign "$SIGNING_IDENTITY_APP" "$@"; }
-          # BootstrapMateGUI is the bundle's main executable, so signing it signs
-          # the bundle, which needs every other executable in it signed first.
-          sign --identifier com.github.bootstrapmate.managedbootstrapinstall "$APP/Contents/MacOS/managedbootstrapinstall"
-          sign --identifier com.github.bootstrapmate.helper "$APP/Contents/MacOS/BootstrapMateHelper"
-          sign --identifier com.github.bootstrapmate.gui    "$APP/Contents/MacOS/BootstrapMateGUI"
-          sign --deep "$APP"
+          APP="$ROOT/Applications/Utilities/Managed Bootstrap Install.app"
+          codesign --force --options runtime --timestamp --keychain "$KEYCHAIN" \
+            --sign "$SIGNING_IDENTITY_APP" --identifier com.github.bootstrapmate "$APP"
           codesign --verify --strict --deep --verbose=2 "$APP"
 
           UNSIGNED="$BUILD_DIR/BootstrapMate-${VERSION}-signed.unsigned.pkg"
@@ -271,6 +287,10 @@ jobs:
           AUTO_NOTES=$(gh api -X POST "repos/$GITHUB_REPOSITORY/releases/generate-notes" -f tag_name="$TAG_NAME" --jq .body)
           AUTO_NOTES=$(printf '%s\n' "$AUTO_NOTES" | sed -E -e 's/ by @[A-Za-z0-9_-]+ in / in /g' -e '/^#+ New Contributors/d' -e '/made their first contribution/d')
           NOTES=$(printf '%s\n\n%s\n' "Install **$(basename "$SIGNED_PKG")**: signed with a Developer ID and notarized by Apple. The unsigned pkg beside it is for pipelines that re-sign with their own identity." "$AUTO_NOTES")
-          gh release create "$TAG_NAME" "$PKG" "$SIGNED_PKG" \
+          release_flags=(--verify-tag)
+          if [[ "$TAG_NAME" == pilot-v* ]]; then
+            release_flags+=(--prerelease --latest=false)
+          fi
+          gh release create "$TAG_NAME" "$PKG" "$SIGNED_PKG" "${release_flags[@]}" \
             --title "$TAG_NAME" \
             --notes "$NOTES"

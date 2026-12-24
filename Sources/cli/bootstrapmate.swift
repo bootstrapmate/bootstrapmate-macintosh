@@ -11,7 +11,12 @@ import ArgumentParser
 import BootstrapMateCore
 import Network
 
-@main
+package enum BootstrapCLI {
+    package static func run(arguments: [String]) {
+        BootstrapMate.main(arguments)
+    }
+}
+
 struct BootstrapMate: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "bootstrapmate",
@@ -25,11 +30,14 @@ struct BootstrapMate: ParsableCommand {
     @Option(name: .long, help: "Optional authorization header value (e.g., 'Basic xxx').")
     var headers: String?
 
-    @Flag(name: .long, help: "When set, no installer actions are performed.")
+    @Flag(name: .long, help: "Download and verify every item, but install nothing, run no scripts and leave the Mac unchanged.")
     var dryRun: Bool = false
 
-    @Flag(name: .long, help: "Follow HTTP redirects while downloading manifests and artifacts.")
-    var followRedirects: Bool = false
+    @Flag(
+        inversion: .prefixedNo,
+        help: "Follow HTTP redirects when downloading the manifest and its items (default: on, or the followRedirects preference). --no-follow-redirects refuses them."
+    )
+    var followRedirects: Bool?
 
     @Flag(name: .long, help: "Only run userland scripts and exit.")
     var userscript: Bool = false
@@ -52,8 +60,8 @@ struct BootstrapMate: ParsableCommand {
     @Option(name: .long, help: "Custom dialog message.")
     var dialogMessage: String?
     
-    @Option(name: .long, help: "Maximum seconds to wait for network (default: 120).")
-    var networkTimeout: Int = 120
+    @Option(name: .long, help: "Maximum seconds to wait for network (default: the networkTimeout preference, else 120).")
+    var networkTimeout: Int?
 
     @Option(name: .long, help: "URL to POST a run summary to on completion (vendor-neutral JSON).")
     var reportingUrl: String?
@@ -65,6 +73,12 @@ struct BootstrapMate: ParsableCommand {
 
     @Flag(name: .long, help: "Allow unsigned/untrusted installer packages to install.")
     var allowUnsigned: Bool = false
+
+    @Flag(name: .long, help: "Print the last run's summary from last-run.json as one line and exit.")
+    var lastRun: Bool = false
+
+    /// Keeps the run lock alive for the life of the process.
+    nonisolated(unsafe) private static var heldLock: RunLock?
 
     /// Thread-safe wrapper for network status
     private final class NetworkStatus: @unchecked Sendable {
@@ -105,19 +119,41 @@ struct BootstrapMate: ParsableCommand {
     }
 
     func run() throws {
-        // Ensure the real log directory exists before initializing Logger.
-        // There is no fallback log elsewhere; a failure here is reported on stderr.
-        let logDir = BootstrapMateConstants.logsDirectory
-        let fileManager = FileManager.default
-        if !fileManager.fileExists(atPath: logDir) {
-            do {
-                try fileManager.createDirectory(atPath: logDir, withIntermediateDirectories: true)
-            } catch {
-                FileHandle.standardError.write(
-                    Data("bootstrapmate: failed to create log directory \(logDir): \(error.localizedDescription)\n".utf8)
-                )
-            }
+        // A read-only query: answer before the logger starts, because starting
+        // it opens a new session and would overwrite the record being read.
+        if lastRun {
+            print(LastRun.summaryLine())
+            return
         }
+
+        // Ensure the real log directory exists before initializing Logger, and
+        // that the directories root reads state and payloads from are
+        // root:wheel and writable by no one else. There is no fallback log
+        // elsewhere; a failure here is reported on stderr.
+        let logDir = BootstrapMateConstants.logsDirectory
+        for dir in [BootstrapMateConstants.managedDirectory, logDir, BootstrapMateConstants.cacheDirectory]
+        where !FileTrust.secureDirectory(dir) {
+            FileHandle.standardError.write(
+                Data("bootstrapmate: \(dir) is missing, not a directory, or writable by an account other than root\n".utf8)
+            )
+        }
+
+        // One run at a time. A second instance leaves before it touches the
+        // live run's records. The lock is held until this process exits.
+        guard let runLock = RunLock.acquire() else {
+            FileHandle.standardError.write(Data("bootstrapmate: another run is in progress; exiting\n".utf8))
+            Foundation.exit(0)
+        }
+        Self.heldLock = runLock
+
+        // A run left as "running" by a process that was killed, crashed or
+        // lost its Mac to a restart is recorded as interrupted before this
+        // run replaces last-run.json.
+        let orphan = LastRun.recoverInterrupted(
+            lastRunPath: BootstrapMateConstants.lastRunPath,
+            logsDirectory: logDir
+        )
+        BaselineThrottle.markInterrupted(at: IAOrchestrator.shared.baselineStatePath)
 
         // Initialize logger
         let version = BootstrapMateConstants.version
@@ -133,18 +169,36 @@ struct BootstrapMate: ParsableCommand {
         signal(SIGTERM, SIG_IGN)
         let sigtermSource = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global())
         sigtermSource.setEventHandler {
+            // A finished session boots its own LaunchDaemon out, and launchd
+            // answers with SIGTERM. That is the expected end of a run, not an
+            // interruption, so it is logged at INFO and the session stays
+            // recorded as completed.
+            if SessionTeardown.isUnderway {
+                Logger.info("Stopped by launchd after the session finished and removed its LaunchDaemon")
+                DialogManager.shared.terminateDialog()
+                Foundation.exit(0)
+            }
+            // Close the session as interrupted, so a shutdown or bootout
+            // mid-run never leaves last-run.json saying "running".
             Logger.warning("Received SIGTERM — terminating dialog and exiting")
             DialogManager.shared.terminateDialog()
+            Logger.writeSessionSummary(status: LastRun.interruptedStatus)
+            BaselineThrottle.markInterrupted(at: IAOrchestrator.shared.baselineStatePath)
             Foundation.exit(1)
         }
         sigtermSource.resume()
         
         Logger.info("BootstrapMate v\(version) started")
-        Logger.debug("CLI arguments: \(CommandLine.arguments.joined(separator: " "))")
+        if let orphan {
+            Logger.warning("Previous run \(orphan.sessionId) (started \(orphan.startTime), v\(orphan.toolVersion)) never finished; recorded as interrupted")
+        }
+        Logger.debug("CLI arguments: \(CommandLineRedaction.redactedCommandLine())")
         
-        // Wait for network connectivity before proceeding
-        Logger.info("Waiting for network connectivity (timeout: \(networkTimeout)s)...")
-        if waitForNetwork(timeout: networkTimeout) {
+        // Wait for network connectivity before proceeding. The CLI value wins;
+        // otherwise the networkTimeout managed preference applies.
+        let networkWait = networkTimeout ?? ConfigManager.shared.config.networkTimeout
+        Logger.info("Waiting for network connectivity (timeout: \(networkWait)s)...")
+        if waitForNetwork(timeout: networkWait) {
             Logger.success("Network is available")
         } else {
             Logger.warning("Network check timed out - proceeding anyway")
@@ -209,6 +263,9 @@ struct BootstrapMate: ParsableCommand {
             expectedTeamID: expectedTeamId,
             allowUnsigned: allowUnsigned ? true : nil
         )
+        // With no header on the command line or in the preferences, use the
+        // one kept in the root-only secrets file, if there is one.
+        ConfigManager.shared.applyAuthorizationHeaderFile()
         
         // Debug: Show effective configuration
         if verbose {
@@ -235,6 +292,9 @@ struct BootstrapMate: ParsableCommand {
             
             if !manifestLoaded {
                 Logger.error("Failed to load manifest from \(url)")
+                Logger.writeSessionSummary(status: "failed")
+                // One-shot: never leave the daemon behind to run again at boot.
+                if !effectiveConfig.dryRun { registerCleanupTasks() }
                 Foundation.exit(1)
             }
         } else {
@@ -248,6 +308,8 @@ struct BootstrapMate: ParsableCommand {
                 // For now, we require jsonUrl
             } else {
                 Logger.error("No manifest URL configured. Use --jsonurl or configure via management profile.")
+                Logger.writeSessionSummary(status: "failed")
+                if !effectiveConfig.dryRun { registerCleanupTasks() }
                 Foundation.exit(1)
             }
         }
@@ -256,15 +318,13 @@ struct BootstrapMate: ParsableCommand {
         ManifestManager.shared.setDryRun(effectiveConfig.dryRun)
         
         // Configure orchestrator
-        var orchestratorConfig = IAOrchestrator.OrchestratorConfig()
-        orchestratorConfig.enableDialog = !noDialog && !silent
-        
-        if let title = dialogTitle {
-            orchestratorConfig.dialogTitle = title
-        }
-        if let message = dialogMessage {
-            orchestratorConfig.dialogMessage = message
-        }
+        let orchestratorConfig = IAOrchestrator.OrchestratorConfig(
+            preferences: effectiveConfig,
+            noDialog: noDialog,
+            silent: silent,
+            title: dialogTitle,
+            message: dialogMessage
+        )
         
         IAOrchestrator.shared.config = orchestratorConfig
         

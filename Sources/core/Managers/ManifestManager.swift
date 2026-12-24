@@ -36,13 +36,14 @@ public struct IntOrString: Codable {
 public final class ManifestManager {
     nonisolated(unsafe) public static let shared = ManifestManager()
 
-    private var dryRun = false
     private var manifest: BootstrapManifest?
 
     private init() {}
 
+    /// Turns dry-run mode on or off for the whole run. Downloads still happen
+    /// in a dry run, so hashes are checked; see `DryRun`.
     public func setDryRun(_ enable: Bool) {
-        dryRun = enable
+        DryRun.isEnabled = enable
     }
 
     public func loadFromManagementOrLocal() {
@@ -59,6 +60,9 @@ public final class ManifestManager {
             Logger.log("Invalid URL string: \(urlString)")
             return false
         }
+        // Package downloads carry the Authorization header only to this host.
+        NetworkManager.shared.manifestURL = url
+
         let semaphore = DispatchSemaphore(value: 0)
         let resultHolder = ResultHolder()
 
@@ -107,29 +111,37 @@ public final class ManifestManager {
             return true
         }
 
-        if FileManager.default.fileExists(atPath: path),
-           let localHash = computeSHA256(of: path),
-           localHash == expectedHash {
-            Logger.log("Already have valid file: \(path). Skipping re-download.")
-            return true
+        // Root installs or runs this file, so a cached copy is used only when
+        // no account but root could have written it or its directory.
+        if FileManager.default.fileExists(atPath: path) || isLink(path) {
+            if !FileTrust.isTrustedFile(path) {
+                Logger.warning("Discarding cached \(path): it is not a root-owned file that only root can write")
+                try? FileManager.default.removeItem(atPath: path)
+            } else if let localHash = computeSHA256(of: path), localHash == expectedHash {
+                Logger.log("Already have valid file: \(path). Skipping re-download.")
+                return true
+            }
         }
 
-        if dryRun {
-            Logger.log("[Dry Run] Would download \(item.name ?? path).")
-            return true
+        let parent = (path as NSString).deletingLastPathComponent
+        try? FileManager.default.createDirectory(atPath: parent, withIntermediateDirectories: true)
+        guard FileTrust.isTrustedDirectory(parent) else {
+            Logger.error("Refusing to download \(path): \(parent) is not a root-owned directory that only root can write")
+            return false
         }
 
-        let attempts = item.retries?.value ?? BootstrapMateConstants.defaultRetryCount
-        let waitSec = item.retrywait?.value ?? BootstrapMateConstants.defaultRetryDelay
+        let attempts = BootstrapMateConstants.downloadAttempts(requested: item.retries?.value)
+        let waitSec = BootstrapMateConstants.retryDelay(requested: item.retrywait?.value)
 
         var triesLeft = attempts
         while triesLeft > 0 {
             triesLeft -= 1
             let ok = blockingDownload(item: item)
-            if ok, let localHash = computeSHA256(of: path), localHash == expectedHash {
+            if ok, FileTrust.isTrustedFile(path), let localHash = computeSHA256(of: path), localHash == expectedHash {
                 Logger.log("Hash validated for \(path)")
                 return true
             }
+            guard triesLeft > 0 else { break }
             Logger.log("Hash mismatch or download failed for \(path). Retrying in \(waitSec)s...")
             Thread.sleep(forTimeInterval: TimeInterval(waitSec))
         }
@@ -145,7 +157,8 @@ public final class ManifestManager {
         NetworkManager.shared.downloadFile(
             toPath: item.file,
             from: item.url,
-            followRedirects: item.followRedirects ?? false,
+            // The item's own setting wins; otherwise the run-wide one applies.
+            followRedirects: item.followRedirects ?? ConfigManager.shared.config.followRedirects,
             authHeader: nil
         ) { result in
             switch result {
@@ -159,6 +172,10 @@ public final class ManifestManager {
 
         _ = semaphore.wait(timeout: .now() + 120)
         return resultHolder.success
+    }
+
+    private func isLink(_ path: String) -> Bool {
+        (try? FileManager.default.destinationOfSymbolicLink(atPath: path)) != nil
     }
 
     private func computeSHA256(of filePath: String) -> String? {
@@ -205,4 +222,6 @@ public struct ManifestItem: Codable {
     public let expectedTeamID: String?
     /// Per-item override allowing an unsigned/untrusted package (falls back to config).
     public let allowUnsigned: Bool?
+    /// Set false to leave this item out of a baseline run (defaults to included).
+    public let baseline: Bool?
 }

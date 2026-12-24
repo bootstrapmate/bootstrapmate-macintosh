@@ -20,9 +20,9 @@ public struct BootstrapMateConfig {
     public var userscriptOnly: Bool
     public var silentMode: Bool
     public var verboseMode: Bool
-    public var customInstallPath: String?
-    public var daemonIdentifier: String
-    public var agentIdentifier: String
+    /// Keep downloaded payloads in the cache after a successful run. When
+    /// false, the cache is emptied once the run succeeds.
+    public var retainCache: Bool
     // Reporting: vendor-neutral run-summary POST
     public var reportingUrl: String?
     public var reportingHeader: String?
@@ -39,19 +39,21 @@ public struct BootstrapMateConfig {
     public var networkTimeout: Int
     // Userland: how long to wait for a console user before skipping the stage
     public var userlandLoginTimeout: Int
+    /// Minimum hours between baseline runs; 0 or negative turns the throttle off.
+    public var baselineMinIntervalHours: Int
+    /// A file whose presence exempts the next run from the baseline throttle.
+    public var forceRunFile: String
     
     public init(
         jsonUrl: String? = nil,
         authorizationHeader: String? = nil,
-        followRedirects: Bool = false,
+        followRedirects: Bool = true,
         dryRun: Bool = false,
         reboot: Bool = false,
         userscriptOnly: Bool = false,
         silentMode: Bool = false,
         verboseMode: Bool = false,
-        customInstallPath: String? = nil,
-        daemonIdentifier: String = BootstrapMateConstants.daemonIdentifier,
-        agentIdentifier: String = BootstrapMateConstants.daemonIdentifier,
+        retainCache: Bool = true,
         reportingUrl: String? = nil,
         reportingHeader: String? = nil,
         verifyPackageSignatures: Bool = true,
@@ -63,7 +65,9 @@ public struct BootstrapMateConfig {
         dialogIcon: String? = nil,
         blurScreen: Bool = false,
         networkTimeout: Int = 120,
-        userlandLoginTimeout: Int = 3600
+        userlandLoginTimeout: Int = 3600,
+        baselineMinIntervalHours: Int = BaselineThrottle.defaultMinIntervalHours,
+        forceRunFile: String = BaselineThrottle.defaultForceFile
     ) {
         self.jsonUrl = jsonUrl
         self.authorizationHeader = authorizationHeader
@@ -73,9 +77,7 @@ public struct BootstrapMateConfig {
         self.userscriptOnly = userscriptOnly
         self.silentMode = silentMode
         self.verboseMode = verboseMode
-        self.customInstallPath = customInstallPath
-        self.daemonIdentifier = daemonIdentifier
-        self.agentIdentifier = agentIdentifier
+        self.retainCache = retainCache
         self.reportingUrl = reportingUrl
         self.reportingHeader = reportingHeader
         self.verifyPackageSignatures = verifyPackageSignatures
@@ -88,7 +90,17 @@ public struct BootstrapMateConfig {
         self.blurScreen = blurScreen
         self.networkTimeout = networkTimeout
         self.userlandLoginTimeout = userlandLoginTimeout
+        self.baselineMinIntervalHours = baselineMinIntervalHours
+        self.forceRunFile = forceRunFile
     }
+}
+
+/// Where the run's Authorization header came from.
+public enum AuthorizationHeaderSource: String, Sendable {
+    case none
+    case commandLine = "command line"
+    case preferences
+    case secretsFile = "secrets file"
 }
 
 public final class ConfigManager {
@@ -99,12 +111,22 @@ public final class ConfigManager {
         "com.github.bootstrapmate"            // Primary BootstrapMate domain (management profile)
     ]
     
-    // Default installation path
-    private let defaultInstallPath = "/Library/Application Support/BootstrapMate"
-    
     /// Current active configuration
     public private(set) var config: BootstrapMateConfig
+
+    /// Where `config.authorizationHeader` came from. Set by
+    /// `applyCliArguments` and `applyAuthorizationHeaderFile`.
+    public private(set) var authorizationHeaderSource: AuthorizationHeaderSource = .none
+
+    /// The manifest URL the preferences gave, before any command-line
+    /// override. Set by `applyCliArguments`.
+    private var preferencesJsonUrl: String?
     
+    /// Unsupported keys already named in the log, so the wait for the
+    /// management profile, which rereads preferences every second, names each
+    /// one once.
+    private var warnedUnsupportedKeys = Set<String>()
+
     /// Legacy external config (for backward compatibility)
     public private(set) var externalConfig: BootstrapConfig?
     
@@ -133,6 +155,7 @@ public final class ConfigManager {
         expectedTeamID: String? = nil,
         allowUnsigned: Bool? = nil
     ) {
+        preferencesJsonUrl = config.jsonUrl
         if let url = jsonUrl, !url.isEmpty {
             config.jsonUrl = url
             Logger.debug("CLI override: jsonUrl = \(url)")
@@ -140,6 +163,7 @@ public final class ConfigManager {
         
         if let auth = headers, !auth.isEmpty {
             config.authorizationHeader = auth
+            authorizationHeaderSource = .commandLine
             Logger.debug("CLI override: authorizationHeader set")
         }
         
@@ -194,14 +218,119 @@ public final class ConfigManager {
         }
     }
     
+    /// The header to use, by precedence: the command line, then the
+    /// preferences (a non-empty value), then the root-only file. The file is
+    /// read only when neither of the others gives a header.
+    ///
+    /// The privileged helper runs this tool as root with whatever arguments
+    /// the Settings window passes, and a standard user can type any manifest
+    /// URL there. So a header the user did not supply is used only when the
+    /// manifest URL is https on the host the administrator configured:
+    ///
+    /// - The root-only file: the host of `managedURL`, the manifest URL a
+    ///   configuration profile forces. Without one the file is not used.
+    /// - The preferences: the host of `managedURL`, else of `preferencesURL`
+    ///   (the preferences' own URL, before any command-line override), so a
+    ///   URL given on the command line never inherits the header to another
+    ///   host.
+    /// - The command line: the caller supplied the header, so it is not
+    ///   gated here; it still goes only to the manifest's https host.
+    ///
+    /// A header that fails its check is dropped, with a warning that names
+    /// the hosts and never the value, and no lower source is tried.
+    static func resolveAuthorizationHeader(
+        commandLine: String?,
+        preferences: String?,
+        file: () -> String?,
+        manifestURL: String?,
+        preferencesURL: String?,
+        managedURL: String?
+    ) -> (header: String?, source: AuthorizationHeaderSource) {
+        if let header = NetworkManager.usableHeader(commandLine) { return (header, .commandLine) }
+
+        let candidate: (header: String, source: AuthorizationHeaderSource, configuredURL: String?)
+        if let header = NetworkManager.usableHeader(preferences) {
+            candidate = (header, .preferences, managedURL ?? preferencesURL)
+        } else if let header = NetworkManager.usableHeader(file()) {
+            candidate = (header, .secretsFile, managedURL)
+        } else {
+            return (nil, .none)
+        }
+
+        guard isConfiguredHost(manifestURL, configuredURL: candidate.configuredURL) else {
+            let configured = candidate.configuredURL.flatMap { URL(string: $0)?.host } ?? "none"
+            Logger.warning("Not using the Authorization header from the \(candidate.source.rawValue): the manifest URL \(manifestURL ?? "none") is not https on the administrator-configured manifest host (\(configured))")
+            return (nil, .none)
+        }
+        return (candidate.header, candidate.source)
+    }
+
+    /// True when `manifestURL` is https on the same host as `configuredURL`,
+    /// which must be https too.
+    static func isConfiguredHost(_ manifestURL: String?, configuredURL: String?) -> Bool {
+        guard let manifestURL, let configuredURL,
+              let manifest = URL(string: manifestURL),
+              let configured = URL(string: configuredURL)
+        else { return false }
+        return NetworkManager.isAuthorizedHost(manifest, scope: configured)
+    }
+
+    /// The manifest URL a configuration profile forces, if any. A value in
+    /// /Library/Preferences does not count: the helper writes the `url`
+    /// preference on behalf of a standard user.
+    static func managedManifestURL() -> String? {
+        let domain = BootstrapMateConstants.daemonIdentifier
+        for key in ["url", "jsonurl", "JsonUrl", "ConfigURL", "ManifestURL"] {
+            if CFPreferencesAppValueIsForced(key as CFString, domain as CFString),
+               let value = CFPreferencesCopyAppValue(key as CFString, domain as CFString) as? String,
+               !value.isEmpty {
+                return value
+            }
+        }
+        let path = HelperPreferencePolicy.managedPreferencesPath
+        guard FileTrust.isTrustedFile(path),
+              let plist = NSDictionary(contentsOfFile: path) as? [String: Any]
+        else { return nil }
+        for key in ["url", "jsonurl", "JsonUrl", "ConfigURL", "ManifestURL"] {
+            if let value = plist[key] as? String, !value.isEmpty { return value }
+        }
+        return nil
+    }
+
+    /// Settles the run's Authorization header once the command line has been
+    /// applied, falling back to the root-only file at `path` when neither the
+    /// command line nor the preferences give one, and dropping a header the
+    /// manifest URL may not have (see `resolveAuthorizationHeader`). With no
+    /// header anywhere the configuration is left exactly as it was.
+    public func applyAuthorizationHeaderFile(at path: String = AuthorizationHeaderFile.defaultPath) {
+        let fromCommandLine = authorizationHeaderSource == .commandLine
+        guard fromCommandLine
+            || NetworkManager.usableHeader(config.authorizationHeader) != nil
+            || FileManager.default.fileExists(atPath: path)
+        else {
+            authorizationHeaderSource = .none
+            return
+        }
+        let resolved = Self.resolveAuthorizationHeader(
+            commandLine: fromCommandLine ? config.authorizationHeader : nil,
+            preferences: fromCommandLine ? nil : config.authorizationHeader,
+            file: { AuthorizationHeaderFile.read(at: path) },
+            manifestURL: config.jsonUrl,
+            preferencesURL: preferencesJsonUrl,
+            managedURL: Self.managedManifestURL()
+        )
+        authorizationHeaderSource = resolved.source
+        if resolved.source == .none {
+            config.authorizationHeader = nil
+        } else if resolved.source == .secretsFile {
+            config.authorizationHeader = resolved.header
+            Logger.debug("authorizationHeader read from \(path)")
+        }
+    }
+
     /// Get the effective JSON URL (from config or fallback)
     public func getEffectiveJsonUrl() -> String? {
         return config.jsonUrl
-    }
-    
-    /// Get the installation path
-    public func getInstallPath() -> String {
-        return config.customInstallPath ?? defaultInstallPath
     }
     
     /// Check if configuration is valid (has minimum required settings)
@@ -323,7 +452,8 @@ public final class ConfigManager {
         let headerKeys = ["headers", "Headers", "AuthorizationHeader"]
         for key in headerKeys {
             if let value = CFPreferencesCopyAppValue(key as CFString, cfDomain) as? String {
-                config.authorizationHeader = value
+                // An empty value manages the field without sending a header.
+                config.authorizationHeader = value.isEmpty ? nil : value
                 break
             }
         }
@@ -370,27 +500,23 @@ public final class ConfigManager {
             config.userscriptOnly = value
         }
         
-        // Check for install path
-        let pathKeys = ["installPath", "InstallPath", "iapath"]
-        for key in pathKeys {
-            if let value = CFPreferencesCopyAppValue(key as CFString, cfDomain) as? String {
-                config.customInstallPath = value
+        // Cache retention after a successful run
+        let retainCacheKeys = ["retainCache", "RetainCache"]
+        for key in retainCacheKeys {
+            if let value = CFPreferencesCopyAppValue(key as CFString, cfDomain) as? Bool {
+                config.retainCache = value
                 break
             }
         }
-        
-        // Check for daemon identifier
-        if let value = CFPreferencesCopyAppValue("daemonIdentifier" as CFString, cfDomain) as? String {
-            config.daemonIdentifier = value
-        } else if let value = CFPreferencesCopyAppValue("ldidentifier" as CFString, cfDomain) as? String {
-            config.daemonIdentifier = value
-        }
-        
-        // Check for agent identifier
-        if let value = CFPreferencesCopyAppValue("agentIdentifier" as CFString, cfDomain) as? String {
-            config.agentIdentifier = value
-        } else if let value = CFPreferencesCopyAppValue("laidentifier" as CFString, cfDomain) as? String {
-            config.agentIdentifier = value
+
+        // Keys earlier builds accepted but never acted on. Name any that are
+        // set, so a profile carrying one shows in the log instead of looking
+        // as if it took effect.
+        for key in Self.unsupportedKeys
+        where !warnedUnsupportedKeys.contains(key)
+            && CFPreferencesCopyAppValue(key as CFString, cfDomain) != nil {
+            warnedUnsupportedKeys.insert(key)
+            Logger.warning("Ignoring managed preference \(key) in \(domain): BootstrapMate does not support it")
         }
 
         // Reporting: vendor-neutral run-summary POST endpoint
@@ -451,7 +577,7 @@ public final class ConfigManager {
             }
         }
         if let value = CFPreferencesCopyAppValue("dialogIcon" as CFString, cfDomain) as? String {
-            config.dialogIcon = value
+            config.dialogIcon = value.isEmpty ? nil : value
         }
         if let value = CFPreferencesCopyAppValue("blurScreen" as CFString, cfDomain) as? Bool {
             config.blurScreen = value
@@ -462,6 +588,14 @@ public final class ConfigManager {
 
         // Userland: seconds to wait for a console user before skipping the
         // stage. 0 or negative means wait indefinitely.
+        // Baseline throttle
+        if let value = CFPreferencesCopyAppValue("baselineMinIntervalHours" as CFString, cfDomain) as? Int {
+            config.baselineMinIntervalHours = value
+        }
+        if let value = CFPreferencesCopyAppValue("forceRunFile" as CFString, cfDomain) as? String, !value.isEmpty {
+            config.forceRunFile = value
+        }
+
         let loginTimeoutKeys = ["userlandLoginTimeout", "UserlandLoginTimeout"]
         for key in loginTimeoutKeys {
             if let value = CFPreferencesCopyAppValue(key as CFString, cfDomain) as? Int {
@@ -473,6 +607,15 @@ public final class ConfigManager {
         return config.jsonUrl != nil
     }
     
+    /// Preference keys that are read nowhere. The install path, daemon and
+    /// agent identifiers are fixed by the package (the app bundle, the
+    /// LaunchDaemon label), so a preference cannot move them.
+    public static let unsupportedKeys = [
+        "installPath", "InstallPath", "iapath",
+        "daemonIdentifier", "ldidentifier",
+        "agentIdentifier", "laidentifier"
+    ]
+
     private func loadFromManagedAppConfig() {
         // Check for management-deployed configuration profile
         // This handles the case where config is delivered via custom configuration profile
@@ -510,6 +653,7 @@ public final class ConfigManager {
     /// Reload all preferences from CFPreferences (call after GUI saves via XPC).
     public func reloadPreferences() {
         config = BootstrapMateConfig()
+        authorizationHeaderSource = .none
         loadManagedPreferences()
     }
 
@@ -517,18 +661,17 @@ public final class ConfigManager {
     public func printCurrentConfig() {
         Logger.debug("Current Configuration:")
         Logger.debug("  jsonUrl: \(config.jsonUrl ?? "not set")")
-        Logger.debug("  authorizationHeader: \(config.authorizationHeader != nil ? "[set]" : "not set")")
+        Logger.debug("  authorizationHeader: \(NetworkManager.usableHeader(config.authorizationHeader) != nil ? "[set] from \(authorizationHeaderSource.rawValue)" : "not set")")
         Logger.debug("  followRedirects: \(config.followRedirects)")
         Logger.debug("  dryRun: \(config.dryRun)")
         Logger.debug("  reboot: \(config.reboot)")
         Logger.debug("  silentMode: \(config.silentMode)")
         Logger.debug("  verboseMode: \(config.verboseMode)")
-        Logger.debug("  installPath: \(getInstallPath())")
         Logger.debug("  reportingUrl: \(config.reportingUrl != nil ? "set" : "not set")")
         Logger.debug("  verifyPackageSignatures: \(config.verifyPackageSignatures)")
         Logger.debug("  expectedTeamID: \(config.expectedTeamID ?? "any trusted")")
         Logger.debug("  allowUnsigned: \(config.allowUnsigned)")
-        Logger.debug("  daemonIdentifier: \(config.daemonIdentifier)")
+        Logger.debug("  retainCache: \(config.retainCache)")
         Logger.debug("  enableDialog: \(config.enableDialog)")
         Logger.debug("  dialogTitle: \(config.dialogTitle)")
         Logger.debug("  dialogMessage: \(config.dialogMessage)")
@@ -536,6 +679,8 @@ public final class ConfigManager {
         Logger.debug("  blurScreen: \(config.blurScreen)")
         Logger.debug("  networkTimeout: \(config.networkTimeout)")
         Logger.debug("  userlandLoginTimeout: \(config.userlandLoginTimeout)")
+        Logger.debug("  baselineMinIntervalHours: \(config.baselineMinIntervalHours)")
+        Logger.debug("  forceRunFile: \(config.forceRunFile)")
     }
 }
 

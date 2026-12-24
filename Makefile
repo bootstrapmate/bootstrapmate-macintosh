@@ -24,10 +24,8 @@ PKG_ROOT = $(BUILD_DIR)/pkg-root
 PACKAGING_DIR = packaging
 SCRIPTS_DIR = $(BUILD_DIR)/scripts
 BINARY_NAME = managedbootstrapinstall
-GUI_BINARY_NAME = BootstrapMateGUI
-HELPER_BINARY_NAME = BootstrapMateHelper
 BINARY_INSTALL_PATH = usr/local/bootstrapmate
-APP_BUNDLE_PATH = Applications/Utilities/BootstrapMate.app
+APP_BUNDLE_PATH = Applications/Utilities/Managed Bootstrap Install.app
 APP_MACOS_DIR = $(PKG_ROOT)/$(APP_BUNDLE_PATH)/Contents/MacOS
 APP_RESOURCES_DIR = $(PKG_ROOT)/$(APP_BUNDLE_PATH)/Contents/Resources
 APP_HELPER_LD_DIR = $(PKG_ROOT)/$(APP_BUNDLE_PATH)/Contents/Library/LaunchDaemons
@@ -38,10 +36,16 @@ ICON_NAME = BootstrapMate
 ACTOOL_OUT = $(BUILD_DIR)/actool-out
 
 # Swift Build Configuration
-SWIFT_BUILD_DIR = .build/apple/Products/Release
-SWIFT_BINARY = $(SWIFT_BUILD_DIR)/bootstrapmate
-SWIFT_GUI_BINARY = $(SWIFT_BUILD_DIR)/BootstrapMateApp
-SWIFT_HELPER_BINARY = $(SWIFT_BUILD_DIR)/BootstrapMateHelper
+# The output path differs between toolchains, so ask SwiftPM for it.
+SWIFT_BUILD_DIR = $(shell swift build -c release --arch arm64 --show-bin-path)
+SWIFT_BINARY = $(SWIFT_BUILD_DIR)/managedbootstrapinstall
+
+# Record the SDK the binaries are linked against. SwiftPM writes the deployment
+# target as the SDK version, and AppKit then keeps the pre-macOS 26 window
+# chrome (a title bar plus a small tab strip) instead of the toolbar tabs. The
+# version is stamped with vtool before the binaries are signed.
+SDK_VERSION := $(shell xcrun --show-sdk-version)
+DEPLOYMENT_TARGET = 14.0
 
 # Package Configuration
 PKG_ID = com.github.bootstrapmate
@@ -120,43 +124,24 @@ build: check-signing-config swift-build copy-binary create-app-bundle create-lau
 	@echo "$(GREEN)✓ Build complete: $(PKG_OUTPUT)$(NC)"
 
 swift-build:
-	@echo "$(BLUE)Building Swift binary (universal)...$(NC)"
-	swift build -c release --arch arm64 --arch x86_64
+	@echo "$(BLUE)Building Swift binary (arm64)...$(NC)"
+	# Stamp the version into the build as the fallback for BuildInfo, then put
+	# the file back so the working tree stays clean.
+	@cp Sources/core/Utilities/BuildVersion.swift $(BUILD_DIR)/BuildVersion.swift.orig 2>/dev/null || (mkdir -p $(BUILD_DIR) && cp Sources/core/Utilities/BuildVersion.swift $(BUILD_DIR)/BuildVersion.swift.orig)
+	@sed -i '' 's/value = ".*"/value = "$(VERSION)"/' Sources/core/Utilities/BuildVersion.swift
+	swift build -c release --arch arm64; status=$$?; \
+		cp $(BUILD_DIR)/BuildVersion.swift.orig Sources/core/Utilities/BuildVersion.swift; exit $$status
 	@echo "$(GREEN)✓ Swift build complete$(NC)"
 
 copy-binary: swift-build
 	@echo "$(BLUE)Signing and copying binaries to app bundle...$(NC)"
-	@mkdir -p $(APP_MACOS_DIR)
-	
-	# Sign the CLI binary with hardened runtime before packaging
-	@codesign --force --sign "$(SIGNING_IDENTITY_APP)" \
-		--options runtime \
-		--timestamp \
-		--identifier com.github.bootstrapmate.managedbootstrapinstall \
-		$(SWIFT_BINARY)
-	
-	# Sign the GUI binary
-	@codesign --force --sign "$(SIGNING_IDENTITY_APP)" \
-		--options runtime \
-		--timestamp \
-		--identifier com.github.bootstrapmate.gui \
-		$(SWIFT_GUI_BINARY)
-	
-	# Sign the Helper binary
-	@codesign --force --sign "$(SIGNING_IDENTITY_APP)" \
-		--options runtime \
-		--timestamp \
-		--identifier com.github.bootstrapmate.helper \
-		$(SWIFT_HELPER_BINARY)
-	
-	# Copy all binaries to app bundle MacOS directory
-	@cp $(SWIFT_BINARY) $(APP_MACOS_DIR)/$(BINARY_NAME)
-	@chmod 755 $(APP_MACOS_DIR)/$(BINARY_NAME)
-	@cp $(SWIFT_GUI_BINARY) $(APP_MACOS_DIR)/$(GUI_BINARY_NAME)
-	@chmod 755 $(APP_MACOS_DIR)/$(GUI_BINARY_NAME)
-	@cp $(SWIFT_HELPER_BINARY) $(APP_MACOS_DIR)/$(HELPER_BINARY_NAME)
-	@chmod 755 $(APP_MACOS_DIR)/$(HELPER_BINARY_NAME)
-	
+	@mkdir -p "$(APP_MACOS_DIR)"
+
+	@bin="$(SWIFT_BINARY)"; vtool -set-build-version macos $(DEPLOYMENT_TARGET) $(SDK_VERSION) -replace -output "$$bin.stamped" "$$bin" && mv "$$bin.stamped" "$$bin"
+	@codesign --force --sign "$(SIGNING_IDENTITY_APP)" --options runtime --timestamp \
+		--identifier com.github.bootstrapmate "$(SWIFT_BINARY)"
+	@install -m 755 "$(SWIFT_BINARY)" "$(APP_MACOS_DIR)/$(BINARY_NAME)"
+
 	# Create placeholder for symlink directory
 	@mkdir -p $(PKG_ROOT)/$(BINARY_INSTALL_PATH)
 	@touch $(PKG_ROOT)/$(BINARY_INSTALL_PATH)/.placeholder
@@ -168,7 +153,7 @@ compile-icon:
 	@xcrun actool \
 		--compile $(ACTOOL_OUT) \
 		--platform macosx \
-		--minimum-deployment-target 13.0 \
+		--minimum-deployment-target 14.0 \
 		--app-icon $(ICON_NAME) \
 		--output-partial-info-plist $(ACTOOL_OUT)/partial-info.plist \
 		--warnings --errors \
@@ -177,19 +162,19 @@ compile-icon:
 
 create-app-bundle: copy-binary compile-icon
 	@echo "$(BLUE)Creating app bundle...$(NC)"
-	@mkdir -p $(APP_RESOURCES_DIR)
-	@rm -rf $(APP_RESOURCES_DIR)/*
-	
+	@mkdir -p "$(APP_RESOURCES_DIR)"
+	@rm -rf "$(APP_RESOURCES_DIR)"/*
+
 	# Copy Info.plist template and substitute version placeholders
 	@sed -e 's/{{MARKETING_VERSION}}/$(MARKETING_VERSION)/g' \
 	     -e 's/{{BUILD_NUMBER}}/$(BUILD_NUMBER)/g' \
-	     $(PACKAGING_DIR)/resources/Info.plist.template > $(PKG_ROOT)/$(APP_BUNDLE_PATH)/Contents/Info.plist
-	
+	     $(PACKAGING_DIR)/resources/Info.plist.template > "$(PKG_ROOT)/$(APP_BUNDLE_PATH)/Contents/Info.plist"
+
 	# Copy compiled Assets.car (contains Liquid Glass icon for macOS 26+)
-	@cp $(ACTOOL_OUT)/Assets.car $(APP_RESOURCES_DIR)/Assets.car
-	
-	# Copy .icns fallback (macOS 13–25) - composited by actool, not a raw layer PNG
-	@cp $(ACTOOL_OUT)/$(ICON_NAME).icns $(APP_RESOURCES_DIR)/$(ICON_NAME).icns
+	@cp $(ACTOOL_OUT)/Assets.car "$(APP_RESOURCES_DIR)/Assets.car"
+
+	# Copy .icns fallback (macOS 14–25) - composited by actool, not a raw layer PNG
+	@cp $(ACTOOL_OUT)/$(ICON_NAME).icns "$(APP_RESOURCES_DIR)/$(ICON_NAME).icns"
 	
 	@echo "$(GREEN)✓ App bundle created$(NC)"
 
@@ -197,11 +182,14 @@ create-launchdaemon: create-app-bundle
 	@echo "$(BLUE)Copying LaunchDaemon plists...$(NC)"
 	@mkdir -p $(PKG_ROOT)/Library/LaunchDaemons
 	@mkdir -p $(SCRIPTS_DIR)
-	@mkdir -p $(APP_HELPER_LD_DIR)
+	@mkdir -p "$(APP_HELPER_LD_DIR)"
 	@cp $(PACKAGING_DIR)/LaunchDaemons/com.github.bootstrapmate.plist $(PKG_ROOT)/Library/LaunchDaemons/
-	@cp $(PACKAGING_DIR)/LaunchDaemons/com.github.bootstrapmate.helper.plist $(APP_HELPER_LD_DIR)/
-	@cp $(PACKAGING_DIR)/scripts/postinstall $(SCRIPTS_DIR)/
-	@chmod +x $(SCRIPTS_DIR)/postinstall
+	@cp $(PACKAGING_DIR)/LaunchDaemons/com.github.bootstrapmate.helper.plist "$(APP_HELPER_LD_DIR)/"
+	@cp "$(PACKAGING_DIR)/LaunchDaemons/com.github.bootstrapmate.plist" "$(APP_HELPER_LD_DIR)/com.github.bootstrapmate.plist"
+	@/usr/libexec/PlistBuddy -c 'Add :BundleProgram string Contents/MacOS/managedbootstrapinstall' "$(APP_HELPER_LD_DIR)/com.github.bootstrapmate.plist"
+	@/usr/libexec/PlistBuddy -c 'Set :ProgramArguments:0 managedbootstrapinstall' "$(APP_HELPER_LD_DIR)/com.github.bootstrapmate.plist"
+	@cp $(PACKAGING_DIR)/scripts/preinstall $(PACKAGING_DIR)/scripts/postinstall $(SCRIPTS_DIR)/
+	@chmod +x $(SCRIPTS_DIR)/preinstall $(SCRIPTS_DIR)/postinstall
 	@echo "$(GREEN)✓ LaunchDaemon plists and scripts copied$(NC)"
 
 sign-app: create-launchdaemon
@@ -210,7 +198,7 @@ sign-app: create-launchdaemon
 		--options runtime \
 		--timestamp \
 		--deep \
-		$(PKG_ROOT)/$(APP_BUNDLE_PATH)
+		"$(PKG_ROOT)/$(APP_BUNDLE_PATH)"
 	@echo "$(GREEN)✓ App bundle signed$(NC)"
 
 build-pkg: sign-app
@@ -221,7 +209,8 @@ build-pkg: sign-app
 	# Disable version checking so the split version format (3-component marketing
 	# + build number) doesn't fail comparison against older 4-component versions.
 	@pkgbuild --analyze --root $(PKG_ROOT) $(BUILD_DIR)/component.plist
-	@/usr/libexec/PlistBuddy -c "Set :0:BundleIsRelocatable false" $(BUILD_DIR)/component.plist
+	@/usr/libexec/PlistBuddy -c "Set :0:BundleIsRelocatable false" $(BUILD_DIR)/component.plist 2>/dev/null || \
+		/usr/libexec/PlistBuddy -c "Add :0:BundleIsRelocatable bool false" $(BUILD_DIR)/component.plist
 	@/usr/libexec/PlistBuddy -c "Set :0:BundleIsVersionChecked false" $(BUILD_DIR)/component.plist
 	@pkgbuild \
 		--root $(PKG_ROOT) \

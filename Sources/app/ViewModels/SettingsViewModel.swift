@@ -4,7 +4,9 @@
 //
 //  Manages all configuration settings for the GUI.
 //  Reads current values from ConfigManager and management status from ManagementDetector.
-//  Writes changes via XPC helper for system-level persistence.
+//  Edits stay in the window until the user clicks Save, which asks for an
+//  administrator and then writes the changed, unmanaged keys through the
+//  privileged helper. Keys a profile manages are never written.
 //
 
 import Foundation
@@ -14,61 +16,55 @@ import BootstrapMateCore
 @MainActor
 final class SettingsViewModel {
 
-    // MARK: - Auto-Save
+    // MARK: - Helper
 
     private var xpcClient: XPCClient?
-    private var autoSaveTask: Task<Void, Never>?
-    private var isLoading = false
 
     func configure(client: XPCClient) {
         xpcClient = client
     }
 
-    private func scheduleAutoSave() {
-        guard !isLoading, let client = xpcClient, !client.isRunning else { return }
-        autoSaveTask?.cancel()
-        autoSaveTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(0.75))
-            guard !Task.isCancelled, let self else { return }
-            self.save(using: client)
-        }
-    }
-
     // MARK: - Setting Values
 
     // Connection
-    var jsonUrl: String = "" { didSet { scheduleAutoSave() } }
-    var authorizationHeader: String = "" { didSet { scheduleAutoSave() } }
-    var hasExistingAuth: Bool = false
-    var followRedirects: Bool = false { didSet { scheduleAutoSave() } }
+    var jsonUrl: String = ""
+    var followRedirects: Bool = true
 
     // Behavior
-    var reboot: Bool = false { didSet { scheduleAutoSave() } }
-    var silentMode: Bool = false { didSet { scheduleAutoSave() } }
-    var verboseMode: Bool = false { didSet { scheduleAutoSave() } }
-    var dryRun: Bool = false { didSet { scheduleAutoSave() } }
-    var userscriptOnly: Bool = false { didSet { scheduleAutoSave() } }
+    var reboot: Bool = false
+    var silentMode: Bool = false
+    var verboseMode: Bool = false
+    var dryRun: Bool = false
+    var userscriptOnly: Bool = false
 
     // Dialog / UI
-    var enableDialog: Bool = true { didSet { scheduleAutoSave() } }
-    var dialogTitle: String = "Setting up your Mac" { didSet { scheduleAutoSave() } }
-    var dialogMessage: String = "Please wait while we configure your device..." { didSet { scheduleAutoSave() } }
-    var dialogIcon: String = "" { didSet { scheduleAutoSave() } }
-    var blurScreen: Bool = false { didSet { scheduleAutoSave() } }
+    var enableDialog: Bool = true
+    var dialogTitle: String = "Setting up your Mac"
+    var dialogMessage: String = "Please wait while we configure your device..."
+    var dialogIcon: String = ""
+    var blurScreen: Bool = false
 
     // Advanced
-    var customInstallPath: String = "" { didSet { scheduleAutoSave() } }
-    var daemonIdentifier: String = BootstrapMateConstants.daemonIdentifier { didSet { scheduleAutoSave() } }
-    var agentIdentifier: String = BootstrapMateConstants.daemonIdentifier { didSet { scheduleAutoSave() } }
-    var networkTimeout: Int = 120 { didSet { scheduleAutoSave() } }
+    var retainCache: Bool = true
+    var networkTimeout: Int = 120
+
+    /// Whether an authorization header is stored. Its value is never read into
+    /// the window, and the window cannot change it.
+    enum SecretState: Equatable {
+        case notSet, set, managed
+    }
+    private(set) var authorizationHeaderState: SecretState = .notSet
 
     // MARK: - Save Status
 
     private(set) var saveStatus: SaveStatus = .idle
 
-    enum SaveStatus {
+    enum SaveStatus: Equatable {
         case idle, saving, saved, failed(String)
     }
+
+    /// The settings as last read from, or written to, the machine.
+    private var saved = BootstrapPreferenceSnapshot()
 
     // MARK: - Manifest Preview
 
@@ -87,15 +83,8 @@ final class SettingsViewModel {
             return
         }
 
-        // Use newly entered header first; fall back to the stored one if present
-        let authHeader: String?
-        if !authorizationHeader.isEmpty {
-            authHeader = authorizationHeader
-        } else if hasExistingAuth {
-            authHeader = ConfigManager.shared.config.authorizationHeader
-        } else {
-            authHeader = nil
-        }
+        // The stored header goes straight to the request; it never enters the window.
+        let authHeader = ConfigManager.shared.config.authorizationHeader
 
         manifestPreviewState = .loading
 
@@ -131,16 +120,16 @@ final class SettingsViewModel {
 
     private(set) var managedKeys: Set<String> = []
 
+    /// True when a profile forces at least one of the app's keys.
+    var hasManagedSettings: Bool { !managedKeys.isEmpty }
+
     func isManaged(_ key: String) -> Bool {
-        managedKeys.contains(key)
+        managedKeys.contains(ManagementDetector.canonicalKey(for: key))
     }
 
     // MARK: - Loading
 
     func load() {
-        isLoading = true
-        defer { isLoading = false }
-
         ConfigManager.shared.reloadPreferences()
         let config = ConfigManager.shared.config
         let detector = ManagementDetector.shared
@@ -148,8 +137,13 @@ final class SettingsViewModel {
         managedKeys = detector.allManagedKeys()
 
         jsonUrl = config.jsonUrl ?? ""
-        hasExistingAuth = !(config.authorizationHeader ?? "").isEmpty
-        authorizationHeader = ""
+        if (config.authorizationHeader ?? "").isEmpty {
+            authorizationHeaderState = .notSet
+        } else if isManaged("authorizationHeader") {
+            authorizationHeaderState = .managed
+        } else {
+            authorizationHeaderState = .set
+        }
         followRedirects = config.followRedirects
         reboot = config.reboot
         silentMode = config.silentMode
@@ -161,75 +155,105 @@ final class SettingsViewModel {
         dialogMessage = config.dialogMessage
         dialogIcon = config.dialogIcon ?? ""
         blurScreen = config.blurScreen
-        customInstallPath = config.customInstallPath ?? ""
-        daemonIdentifier = config.daemonIdentifier
-        agentIdentifier = config.agentIdentifier
+        retainCache = config.retainCache
         networkTimeout = config.networkTimeout
+        saved = current
     }
 
     // MARK: - Saving
 
-    /// Saves all non-managed settings via the XPC helper.
-    func save(using client: XPCClient) {
-        func saveString(_ key: String, _ value: String) {
-            guard !isManaged(key) else { return }
-            if value.isEmpty {
-                client.removePreference(key: key)
+    /// The settings as the window currently holds them.
+    var current: BootstrapPreferenceSnapshot {
+        var snapshot = BootstrapPreferenceSnapshot()
+        snapshot.url = jsonUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        snapshot.followRedirects = followRedirects
+        snapshot.reboot = reboot
+        snapshot.silentMode = silentMode
+        snapshot.verboseMode = verboseMode
+        snapshot.dryRun = dryRun
+        snapshot.userscriptOnly = userscriptOnly
+        snapshot.enableDialog = enableDialog
+        snapshot.dialogTitle = dialogTitle
+        snapshot.dialogMessage = dialogMessage
+        snapshot.dialogIcon = dialogIcon
+        snapshot.blurScreen = blurScreen
+        snapshot.retainCache = retainCache
+        snapshot.networkTimeout = networkTimeout
+        return snapshot
+    }
+
+    private var pendingWrites: [BootstrapPreferenceWrite] {
+        BootstrapPreferenceEdits.writes(from: saved, to: current, isManaged: isManaged)
+    }
+
+    /// True when an unmanaged setting differs from what the machine holds.
+    var hasUnsavedChanges: Bool { !pendingWrites.isEmpty }
+
+    /// True when a profile manages every setting the window edits, so the
+    /// window is read-only and offers no Save.
+    var allSettingsManaged: Bool {
+        HelperPreferencePolicy.allowedKeys.keys.allSatisfy(isManaged)
+    }
+
+    /// Puts every field back to the values the machine holds.
+    func revert() {
+        apply(saved)
+        if case .failed = saveStatus { saveStatus = .idle }
+    }
+
+    /// Asks an administrator to authenticate, then writes every changed,
+    /// unmanaged setting through the helper. Cancelling the prompt leaves the
+    /// edits in the window, unsaved.
+    func save() async {
+        guard let client = xpcClient else { return }
+        let pending = pendingWrites
+        guard !pending.isEmpty else { return }
+        guard let admin = AdminAuthorization.authorize() else { return }
+        defer { admin.free() }
+
+        saveStatus = .saving
+        var applied = saved
+        var failed: [String] = []
+        for write in pending {
+            if await client.perform(write, authorization: admin.externalForm) {
+                BootstrapPreferenceEdits.record(write, into: &applied)
             } else {
-                client.setStringPreference(key: key, value: value)
+                failed.append(write.key)
             }
         }
+        saved = applied
 
-        func saveBool(_ key: String, _ value: Bool) {
-            guard !isManaged(key) else { return }
-            client.setBoolPreference(key: key, value: value)
-        }
-
-        func saveInt(_ key: String, _ value: Int) {
-            guard !isManaged(key) else { return }
-            client.setIntPreference(key: key, value: value)
-        }
-
-        // Connection
-        saveString("url", jsonUrl)
-        if !authorizationHeader.isEmpty {
-            saveString("headers", authorizationHeader)
-        }
-        saveBool("followRedirects", followRedirects)
-
-        // Behavior
-        saveBool("reboot", reboot)
-        saveBool("silentMode", silentMode)
-        saveBool("verboseMode", verboseMode)
-        saveBool("dryRun", dryRun)
-        saveBool("userscriptOnly", userscriptOnly)
-
-        // Dialog
-        saveBool("enableDialog", enableDialog)
-        saveString("dialogTitle", dialogTitle)
-        saveString("dialogMessage", dialogMessage)
-        saveString("dialogIcon", dialogIcon)
-        saveBool("blurScreen", blurScreen)
-
-        // Advanced
-        saveString("installPath", customInstallPath)
-        saveString("daemonIdentifier", daemonIdentifier)
-        saveString("agentIdentifier", agentIdentifier)
-        saveInt("networkTimeout", networkTimeout)
-
-        saveStatus = .saved
-        Task {
+        if failed.isEmpty {
+            saveStatus = .saved
             try? await Task.sleep(for: .seconds(2))
-            if case .saved = saveStatus { saveStatus = .idle }
+            if saveStatus == .saved { saveStatus = .idle }
+        } else {
+            saveStatus = .failed("Could not save \(failed.joined(separator: ", ")): the helper refused or is not available")
         }
+    }
+
+    private func apply(_ snapshot: BootstrapPreferenceSnapshot) {
+        jsonUrl = snapshot.url
+        followRedirects = snapshot.followRedirects
+        reboot = snapshot.reboot
+        silentMode = snapshot.silentMode
+        verboseMode = snapshot.verboseMode
+        dryRun = snapshot.dryRun
+        userscriptOnly = snapshot.userscriptOnly
+        enableDialog = snapshot.enableDialog
+        dialogTitle = snapshot.dialogTitle
+        dialogMessage = snapshot.dialogMessage
+        dialogIcon = snapshot.dialogIcon
+        blurScreen = snapshot.blurScreen
+        retainCache = snapshot.retainCache
+        networkTimeout = snapshot.networkTimeout
     }
 
     /// Builds CLI arguments matching current settings for a GUI-triggered run.
     func buildRunArguments() -> [String] {
         var args: [String] = []
         if !jsonUrl.isEmpty { args.append(contentsOf: ["--jsonurl", jsonUrl]) }
-        if !authorizationHeader.isEmpty { args.append(contentsOf: ["--headers", authorizationHeader]) }
-        if followRedirects { args.append("--follow-redirects") }
+        if !followRedirects { args.append("--no-follow-redirects") }
         if dryRun { args.append("--dry-run") }
         if reboot { args.append("--reboot") }
         if silentMode { args.append("--silent") }

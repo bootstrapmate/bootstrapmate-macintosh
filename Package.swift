@@ -4,12 +4,10 @@ import PackageDescription
 let package = Package(
     name: "BootstrapMate",
     platforms: [
-        .macOS(.v15)
+        .macOS(.v14)
     ],
     products: [
-        .executable(name: "bootstrapmate", targets: ["BootstrapMateCLI"]),
-        .executable(name: "BootstrapMateApp", targets: ["BootstrapMateApp"]),
-        .executable(name: "BootstrapMateHelper", targets: ["BootstrapMateHelper"]),
+        .executable(name: "managedbootstrapinstall", targets: ["BootstrapMateApp"]),
         .library(name: "BootstrapMateCore", targets: ["BootstrapMateCore"])
     ],
     dependencies: [
@@ -24,7 +22,7 @@ let package = Package(
             ],
             path: "Sources/core"
         ),
-        .executableTarget(
+        .target(
             name: "BootstrapMateCLI",
             dependencies: [
                 "BootstrapMateCore",
@@ -34,12 +32,10 @@ let package = Package(
         ),
         .executableTarget(
             name: "BootstrapMateApp",
-            dependencies: [
-                "BootstrapMateCore"
-            ],
+            dependencies: ["BootstrapMateCore", "BootstrapMateCLI", "BootstrapMateHelper"],
             path: "Sources/app"
         ),
-        .executableTarget(
+        .target(
             name: "BootstrapMateHelper",
             dependencies: [
                 "BootstrapMateCore"
