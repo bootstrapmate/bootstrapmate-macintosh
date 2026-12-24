@@ -9,16 +9,9 @@
 # below: it downloads BootstrapMate-*.pkg and skips any name containing
 # "-signed", so the signed asset does not alter what it receives.
 #
-# This public repo holds NO Apple Developer ID -- the pkg ships unsigned and
-# un-notarized. The ECU Munki bootstrap pipeline (private Azure DevOps) pulls
-# this release via `gh release download`, then deep-signs the inner app/Mach-O
-# with the Developer ID Application cert, productsigns the pkg with the
-# Developer ID Installer cert, notarizes, and staples -- so signing only ever
-# happens inside that private/internal pipeline.
-#
-# The assembly mirrors the Makefile's build (CLI + GUI + Helper binaries, icon,
-# LaunchDaemons, relocation-disabled pkg) MINUS every codesign/notarize step.
-# The Makefile remains the local signed-build tool and is not used here.
+# The signing identity comes only from repository secrets. A pipeline that ships
+# under its own Developer ID takes the unsigned pkg and signs, notarizes and
+# staples it itself.
 #
 # Run manually via the Actions tab, or trigger by pushing a tag like
 # v2026.06.10.1430. Tagging a new version is the only step needed to roll a new
