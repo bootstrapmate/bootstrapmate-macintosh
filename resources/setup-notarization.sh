@@ -14,8 +14,6 @@
 #   export NOTARIZATION_PASSWORD="xxxx-xxxx-xxxx-xxxx"
 #   export NOTARIZATION_TEAM_ID="YOURTEAMID"
 
-set -e
-
 # Get script directory (works in both bash and zsh)
 if [[ -n "$BASH_SOURCE" ]]; then
     SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
