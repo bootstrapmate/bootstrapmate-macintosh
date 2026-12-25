@@ -178,10 +178,12 @@ else
 fi
 
 # Check the package host; set REPO_URL to where your packages are hosted
-if curl -s --head --connect-timeout 5 "${REPO_URL:-https://example.com}" &>/dev/null; then
-    log "Azure Storage: Reachable"
+if [[ -z "${REPO_URL:-}" ]]; then
+    log "Package repository: none configured (set REPO_URL to check it)"
+elif curl -s --head --connect-timeout 5 "$REPO_URL" &>/dev/null; then
+    log "Package repository: Reachable"
 else
-    log "Azure Storage: Not reachable - package downloads may fail"
+    log "Package repository: Not reachable - package downloads may fail"
 fi
 
 # Check 5: Disk space (at least 5GB free for packages)
