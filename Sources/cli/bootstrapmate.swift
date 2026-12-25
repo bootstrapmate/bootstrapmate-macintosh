@@ -39,8 +39,8 @@ struct BootstrapMate: ParsableCommand {
     )
     var followRedirects: Bool?
 
-    @Flag(name: .long, help: "Only run userland scripts and exit.")
-    var userscript: Bool = false
+    @Flag(inversion: .prefixedNo, help: "Only run userland scripts and exit.")
+    var userscript: Bool?
 
     @Flag(inversion: .prefixedNo, help: "Trigger a reboot after all stages complete.")
     var reboot: Bool?
@@ -48,8 +48,8 @@ struct BootstrapMate: ParsableCommand {
     @Flag(inversion: .prefixedNo, help: "Run in silent mode (no console output).")
     var silent: Bool?
     
-    @Flag(name: .long, help: "Enable verbose logging output.")
-    var verbose: Bool = false
+    @Flag(inversion: .prefixedNo, help: "Enable verbose logging output.")
+    var verbose: Bool?
     
     @Flag(name: .long, help: "Disable SwiftDialog UI (headless mode).")
     var noDialog: Bool = false
@@ -160,7 +160,7 @@ struct BootstrapMate: ParsableCommand {
         Logger.initialize(
             logDirectory: logDir,
             version: version,
-            verboseConsole: verbose,
+            verboseConsole: verbose ?? false,
             silentMode: silent ?? false
         )
 
@@ -173,6 +173,12 @@ struct BootstrapMate: ParsableCommand {
             // answers with SIGTERM. That is the expected end of a run, not an
             // interruption, so it is logged at INFO and the session stays
             // recorded as completed.
+            // A restart this run asked for also sends SIGTERM. The run is
+            // finished, so let it get on with removing its LaunchDaemon.
+            if CleanupManager.shared.isRestartRequested && !SessionTeardown.isUnderway {
+                Logger.info("Received SIGTERM from the requested restart; finishing cleanup")
+                return
+            }
             if SessionTeardown.isUnderway {
                 Logger.info("Stopped by launchd after the session finished and removed its LaunchDaemon")
                 DialogManager.shared.terminateDialog()
@@ -266,11 +272,13 @@ struct BootstrapMate: ParsableCommand {
         // With no header on the command line or in the preferences, use the
         // one kept in the root-only secrets file, if there is one.
         ConfigManager.shared.applyAuthorizationHeaderFile()
-        // The silentMode preference applies when neither flag was given.
+        // The silentMode and verboseMode preferences apply when neither form
+        // of their flag was given.
         Logger.setSilentMode(ConfigManager.shared.config.silentMode)
+        Logger.setVerboseConsole(ConfigManager.shared.config.verboseMode)
         
         // Debug: Show effective configuration
-        if verbose {
+        if ConfigManager.shared.config.verboseMode {
             ConfigManager.shared.printCurrentConfig()
         }
         

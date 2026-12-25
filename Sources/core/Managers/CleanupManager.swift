@@ -53,29 +53,36 @@ public class CleanupManager {
         }
     }
 
-    /// Asks macOS to restart. Replaceable so a test can see when the restart
-    /// is issued without restarting the Mac.
-    public var restartCommand: () -> Void = {
-        let script = """
-        /usr/bin/osascript -e 'tell application "System Events" to restart'
-        """
+    /// Runs a system command. Replaceable so a test can see which restart
+    /// command is issued, and when, without restarting the Mac.
+    public var runCommand: (_ path: String, _ arguments: [String]) -> Void = { path, arguments in
         let task = Process()
-        task.launchPath = "/bin/bash"
-        task.arguments = ["-c", script]
+        task.executableURL = URL(fileURLWithPath: path)
+        task.arguments = arguments
         do {
             try task.run()
             task.waitUntilExit()
+            if task.terminationStatus != 0 {
+                Logger.log("\(path) exited with status \(task.terminationStatus)")
+            }
         } catch {
-            Logger.log("Failed to trigger reboot: \(error.localizedDescription)")
+            Logger.log("Failed to run \(path): \(error.localizedDescription)")
         }
     }
+
+    /// Set once the restart is about to be issued, so the SIGTERM it sends is
+    /// not taken for an interrupted run.
+    public private(set) var isRestartRequested = false
 
     public func triggerReboot(after seconds: Int) {
         Logger.log("Triggering reboot in \(seconds) seconds.")
         // Waits here: the caller exits as soon as this returns, and a restart
         // queued for later would be lost with the process.
         Thread.sleep(forTimeInterval: TimeInterval(seconds))
-        restartCommand()
+        isRestartRequested = true
+        // shutdown, not an Apple event to System Events: the run is a root
+        // LaunchDaemon, often with nobody logged in to receive one.
+        runCommand("/sbin/shutdown", ["-r", "now"])
     }
 
     public func removeLaunchDaemon(identifier: String) {

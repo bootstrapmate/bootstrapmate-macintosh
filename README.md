@@ -159,7 +159,7 @@ BootstrapMate runs as root, so it acts only on files no other account could have
 
 Packages are not downloaded when nothing has changed. A package whose receipt shows the manifest's version is skipped before any download. In a baseline run, so is a package file whose hash is already in the install ledger, unless its receipt now shows an older version. Downloaded files stay in the cache while `retainCache` is true, so an unchanged script is not downloaded again either.
 
-The LaunchDaemon runs once when it is loaded (`RunAtLoad`) and has no `KeepAlive` or schedule. A run removes the daemon when it finishes, including one that fails to load its manifest. A dry run, a `--userscript` run and an interrupted run leave it in place.
+The LaunchDaemon runs once when it is loaded (`RunAtLoad`) and has no `KeepAlive` or schedule. A run removes the daemon when it finishes, including one that fails to load its manifest. A dry run, a userscript-only run and an interrupted run leave it in place.
 
 ## Dry run
 
@@ -250,19 +250,16 @@ When a configuration profile forces swiftDialog's `AuthorisationKey`, dialog sho
 
 ```
 Sources/
-  core/                   - Core library (BootstrapMateCore)
-    Managers/             - Business logic managers
-    Utilities/            - Shared utilities and constants
-    XPC/                  - Privileged helper protocol and policy
+  core/                   - Core library (managers and utilities)
   cli/                    - Command-line interface
-  app/                    - Settings app and the executable's entry point
-  helper/                 - Privileged helper
+  app/                    - Managed Bootstrap Install app
+  helper/                 - Privileged helper the app runs through
 Tests/
   BootstrapMateCoreTests/ - Test suite
 packaging/                - Installer source files
-  scripts/                - Preinstall and postinstall scripts
+  scripts/                - preinstall and postinstall scripts
   LaunchDaemons/          - LaunchDaemon plists
-  resources/              - App bundle resources
+  resources/              - Info.plist template
 resources/                - Build assets (icons, tooling scripts)
   BootstrapMate.icon/     - App icon source assets
   setup-notarization.sh   - Notarization setup helper
@@ -272,7 +269,7 @@ examples/                 - Configuration and manifest examples
   config.mobileconfig     - Example MDM configuration profile
   preflight.sh            - Example pre-bootstrap device validation script
   .env.example            - Environment configuration template
-  setup-credentials.sh    - Build credentials setup example
+  setup-credentials.sh    - Build credentials setup
 ```
 
 ### Testing

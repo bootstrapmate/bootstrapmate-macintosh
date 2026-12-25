@@ -2509,17 +2509,18 @@ extension DryRunTests {
         try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         let orchestrator = IAOrchestrator.shared
         let saved = (orchestrator.config, orchestrator.baselineStatePath, orchestrator.finishRun)
-        let savedRestart = CleanupManager.shared.restartCommand
+        let savedRunCommand = CleanupManager.shared.runCommand
         let events = EventRecorder()
+        let restart = "/sbin/shutdown -r now"
         // Never restored to the real command while a restart could still be queued.
-        CleanupManager.shared.restartCommand = { events.add("restart") }
+        CleanupManager.shared.runCommand = { path, arguments in events.add(([path] + arguments).joined(separator: " ")) }
         orchestrator.finishRun = { events.add("finish") }
         defer {
             try? FileManager.default.removeItem(atPath: dir)
             orchestrator.config = saved.0
             orchestrator.baselineStatePath = saved.1
             orchestrator.finishRun = saved.2
-            if events.all.contains("restart") { CleanupManager.shared.restartCommand = savedRestart }
+            if events.all.contains(restart) { CleanupManager.shared.runCommand = savedRunCommand }
         }
 
         let manifest = dir + "/manifest.json"
@@ -2532,7 +2533,8 @@ extension DryRunTests {
         orchestrator.baselineStatePath = dir + "/baseline.json"
 
         #expect(orchestrator.runAllStages(reboot: true))
-        #expect(events.all == ["restart", "finish"])
+        #expect(events.all == [restart, "finish"])
+        #expect(CleanupManager.shared.isRestartRequested)
     }
 }
 
