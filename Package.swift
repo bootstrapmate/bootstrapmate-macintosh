@@ -44,7 +44,7 @@ let package = Package(
         ),
         .testTarget(
             name: "BootstrapMateCoreTests",
-            dependencies: ["BootstrapMateCore"]
+            dependencies: ["BootstrapMateCore", "BootstrapMateCLI"]
         )
     ]
 )

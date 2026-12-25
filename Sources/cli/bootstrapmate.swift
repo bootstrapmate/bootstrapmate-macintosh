@@ -30,8 +30,8 @@ struct BootstrapMate: ParsableCommand {
     @Option(name: .long, help: "Optional authorization header value (e.g., 'Basic xxx').")
     var headers: String?
 
-    @Flag(name: .long, help: "Download and verify every item, but install nothing, run no scripts and leave the Mac unchanged.")
-    var dryRun: Bool = false
+    @Flag(inversion: .prefixedNo, help: "Download and verify every item, but install nothing, run no scripts and leave the Mac unchanged.")
+    var dryRun: Bool?
 
     @Flag(
         inversion: .prefixedNo,
@@ -42,11 +42,11 @@ struct BootstrapMate: ParsableCommand {
     @Flag(name: .long, help: "Only run userland scripts and exit.")
     var userscript: Bool = false
 
-    @Flag(name: .long, help: "Trigger a reboot after all stages complete.")
-    var reboot: Bool = false
+    @Flag(inversion: .prefixedNo, help: "Trigger a reboot after all stages complete.")
+    var reboot: Bool?
     
-    @Flag(name: .long, help: "Run in silent mode (no console output).")
-    var silent: Bool = false
+    @Flag(inversion: .prefixedNo, help: "Run in silent mode (no console output).")
+    var silent: Bool?
     
     @Flag(name: .long, help: "Enable verbose logging output.")
     var verbose: Bool = false
@@ -161,7 +161,7 @@ struct BootstrapMate: ParsableCommand {
             logDirectory: logDir,
             version: version,
             verboseConsole: verbose,
-            silentMode: silent
+            silentMode: silent ?? false
         )
 
         // Handle SIGTERM (sent by the helper when the user clicks Stop) by
@@ -266,6 +266,8 @@ struct BootstrapMate: ParsableCommand {
         // With no header on the command line or in the preferences, use the
         // one kept in the root-only secrets file, if there is one.
         ConfigManager.shared.applyAuthorizationHeaderFile()
+        // The silentMode preference applies when neither flag was given.
+        Logger.setSilentMode(ConfigManager.shared.config.silentMode)
         
         // Debug: Show effective configuration
         if verbose {
@@ -321,7 +323,7 @@ struct BootstrapMate: ParsableCommand {
         let orchestratorConfig = IAOrchestrator.OrchestratorConfig(
             preferences: effectiveConfig,
             noDialog: noDialog,
-            silent: silent,
+            silent: effectiveConfig.silentMode,
             title: dialogTitle,
             message: dialogMessage
         )

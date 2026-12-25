@@ -2498,3 +2498,75 @@ struct HelperRunPolicyTests {
         #expect(HelperRunPolicy.requiresAdmin(["--dialog-title", "--verbose"]))
     }
 }
+
+// MARK: - Reboot Tests
+
+extension DryRunTests {
+
+    @Test("A requested restart is issued before the run removes its LaunchDaemon and returns")
+    func restartIssuedBeforeRunEnds() throws {
+        let dir = NSTemporaryDirectory() + "bootstrapmate-reboot-" + UUID().uuidString
+        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        let orchestrator = IAOrchestrator.shared
+        let saved = (orchestrator.config, orchestrator.baselineStatePath, orchestrator.finishRun)
+        let savedRestart = CleanupManager.shared.restartCommand
+        let events = EventRecorder()
+        // Never restored to the real command while a restart could still be queued.
+        CleanupManager.shared.restartCommand = { events.add("restart") }
+        orchestrator.finishRun = { events.add("finish") }
+        defer {
+            try? FileManager.default.removeItem(atPath: dir)
+            orchestrator.config = saved.0
+            orchestrator.baselineStatePath = saved.1
+            orchestrator.finishRun = saved.2
+            if events.all.contains("restart") { CleanupManager.shared.restartCommand = savedRestart }
+        }
+
+        let manifest = dir + "/manifest.json"
+        try Data(#"{"setupassistant": []}"#.utf8).write(to: URL(fileURLWithPath: manifest))
+        #expect(ManifestManager.shared.loadManifest(from: "file://\(manifest)", followRedirects: false, authHeader: nil, skipValidation: false))
+        ManifestManager.shared.setDryRun(false)
+        var config = IAOrchestrator.OrchestratorConfig()
+        config.enableDialog = false
+        orchestrator.config = config
+        orchestrator.baselineStatePath = dir + "/baseline.json"
+
+        #expect(orchestrator.runAllStages(reboot: true))
+        #expect(events.all == ["restart", "finish"])
+    }
+}
+
+private final class EventRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var events: [String] = []
+    func add(_ event: String) { lock.lock(); events.append(event); lock.unlock() }
+    var all: [String] { lock.lock(); defer { lock.unlock() }; return events }
+}
+
+// MARK: - Script Output Tests
+
+extension DryRunTests {
+
+    @Test("A script that writes more than a pipe holds still finishes", arguments: ["", " >&2"])
+    func largeOutput(redirect: String) throws {
+        let dir = NSTemporaryDirectory() + "bootstrapmate-output-" + UUID().uuidString
+        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let json = try throttleItem("loud.sh", "#!/bin/sh\nhead -c 300000 /dev/zero | tr '\\0' x\(redirect)\nexit 3\n", dir: dir)
+        let item = try JSONDecoder().decode(ManifestItem.self, from: Data(json.utf8))
+        DryRun.isEnabled = false
+
+        let done = DispatchSemaphore(value: 0)
+        let exitCode = ExitBox()
+        DispatchQueue.global().async {
+            exitCode.value = ScriptManager.shared.runScriptWithExitCode(item)
+            done.signal()
+        }
+        #expect(done.wait(timeout: .now() + 30) == .success)
+        #expect(exitCode.value == 3)
+    }
+}
+
+private final class ExitBox: @unchecked Sendable {
+    var value: Int32?
+}
