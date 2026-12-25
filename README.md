@@ -251,26 +251,26 @@ When a configuration profile forces swiftDialog's `AuthorisationKey`, dialog sho
 
 ```
 Sources/
-  BootstrapMateCore/      - Core library code
-    Managers/             - Business logic managers
-    Utilities/            - Shared utilities and constants
-  BootstrapMateCLI/       - Command-line executable
+  core/                   - Core library (managers and utilities)
+  cli/                    - Command-line interface
+  app/                    - Managed Bootstrap Install app
+  helper/                 - Privileged helper the app runs through
 Tests/
   BootstrapMateCoreTests/ - Test suite
 packaging/                - Installer source files
-  scripts/                - Postinstall scripts
-  LaunchDaemons/          - LaunchDaemon plist
-  resources/              - App bundle resources
+  scripts/                - preinstall and postinstall scripts
+  LaunchDaemons/          - LaunchDaemon plists
+  resources/              - Info.plist template
 resources/                - Build assets (icons, tooling scripts)
   BootstrapMate.icon/     - App icon source assets
   setup-notarization.sh   - Notarization setup helper
 examples/                 - Configuration and manifest examples
   manifest.json           - Example JSON bootstrap manifest
   manifest.yaml           - Example YAML bootstrap manifest
-  BootstrapMate-Config.mobileconfig - Example MDM configuration profile
+  config.mobileconfig     - Example MDM configuration profile
   preflight.sh            - Example pre-bootstrap device validation script
   .env.example            - Environment configuration template
-  setup-credentials.example.sh - Build credentials setup example
+  setup-credentials.sh    - Build credentials setup
 ```
 
 ### Testing

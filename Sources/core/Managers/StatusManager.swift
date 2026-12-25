@@ -64,10 +64,10 @@ public final class StatusManager {
     
     // Paths for status persistence
     // Main status plist in standard Preferences location (matches preflight.sh)
-    private let statusPlistPath = "/Library/Preferences/com.github.bootstrapmate.plist"
+    private let statusPlistPath: String
     // Support directory for logs and JSON status
-    private let baseDirectory = "/Library/Managed Bootstrap"
-    private let statusJsonPath = "/Library/Managed Bootstrap/status.json"
+    private let baseDirectory: String
+    private var statusJsonPath: String { baseDirectory + "/status.json" }
     
     private var currentRunId: String
     private var bootstrapUrl: String = ""
@@ -79,7 +79,12 @@ public final class StatusManager {
         return formatter
     }()
     
-    private init() {
+    init(
+        statusPlistPath: String = "/Library/Preferences/com.github.bootstrapmate.plist",
+        baseDirectory: String = BootstrapMateConstants.managedDirectory
+    ) {
+        self.statusPlistPath = statusPlistPath
+        self.baseDirectory = baseDirectory
         currentRunId = UUID().uuidString
     }
     
@@ -140,12 +145,13 @@ public final class StatusManager {
         Logger.debug(logMessage)
     }
     
+    /// Adds the completion keys beside the phase results, which the run summary
+    /// still has to read.
     public func writeSuccessfulCompletionPlist() {
-        let versionData: [String: Any] = [
-            "LastRunVersion": version,
-            "LastUpdated": dateFormatter.string(from: Date()),
-            "Architecture": getArchitecture()
-        ]
+        var versionData: [String: Any] = phaseEntries(of: readPlist())
+        versionData["LastRunVersion"] = version
+        versionData["LastUpdated"] = dateFormatter.string(from: Date())
+        versionData["Architecture"] = getArchitecture()
         
         do {
             let plistData = try PropertyListSerialization.data(
@@ -177,10 +183,7 @@ public final class StatusManager {
     }
     
     public func getPhaseStatus(phase: InstallationPhase) -> InstallationStatus? {
-        guard FileManager.default.fileExists(atPath: statusPlistPath),
-              let data = FileManager.default.contents(atPath: statusPlistPath),
-              let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: [String: Any]],
-              let phaseData = plist[phase.rawValue] else {
+        guard let phaseData = phaseEntries(of: readPlist())[phase.rawValue] else {
             return nil
         }
         
@@ -237,15 +240,24 @@ public final class StatusManager {
         return identifier.contains("arm64") ? "ARM64" : "X64"
     }
     
-    private func writePlistStatus(phase: InstallationPhase, status: InstallationStatus) {
-        var allStatuses: [String: [String: Any]] = [:]
-        
-        // Read existing statuses
-        if FileManager.default.fileExists(atPath: statusPlistPath),
-           let data = FileManager.default.contents(atPath: statusPlistPath),
-           let existing = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: [String: Any]] {
-            allStatuses = existing
+    private func readPlist() -> [String: Any] {
+        guard let data = FileManager.default.contents(atPath: statusPlistPath),
+              let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else {
+            return [:]
         }
+        return plist
+    }
+
+    /// The per-phase dictionaries, without the top-level completion keys.
+    private func phaseEntries(of plist: [String: Any]) -> [String: [String: Any]] {
+        plist.compactMapValues { $0 as? [String: Any] }
+    }
+
+    private func writePlistStatus(phase: InstallationPhase, status: InstallationStatus) {
+        // A new run starts over after a completed one, so the completion marker
+        // and that run's results do not outlive it.
+        let existing = readPlist()
+        var allStatuses = existing["LastRunVersion"] == nil ? phaseEntries(of: existing) : [:]
         
         // Update the specific phase
         allStatuses[phase.rawValue] = [
@@ -298,10 +310,8 @@ public final class StatusManager {
     
     private func deletePhaseStatus(phase: InstallationPhase) {
         // Remove from plist
-        if FileManager.default.fileExists(atPath: statusPlistPath),
-           let data = FileManager.default.contents(atPath: statusPlistPath),
-           var plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: [String: Any]] {
-            plist.removeValue(forKey: phase.rawValue)
+        var plist = readPlist()
+        if plist.removeValue(forKey: phase.rawValue) != nil {
             if let plistData = try? PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0) {
                 try? plistData.write(to: URL(fileURLWithPath: statusPlistPath))
             }

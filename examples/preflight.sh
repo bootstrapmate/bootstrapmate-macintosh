@@ -226,6 +226,10 @@ if [[ "$NEEDS_BOOTSTRAP" == true ]]; then
     fi
     log "Preflight result: CONTINUE (exit 1)"
     exit 1
+elif [[ -n "${BOOTSTRAPMATE_BASELINE_EXIT_CODE:-}" ]]; then
+    log "Summary: Device already configured (manifest: $MANIFEST_STATUS)"
+    log "Preflight result: BASELINE (exit $BOOTSTRAPMATE_BASELINE_EXIT_CODE)"
+    exit "$BOOTSTRAPMATE_BASELINE_EXIT_CODE"
 else
     log "Summary: Device already configured (manifest: $MANIFEST_STATUS)"
     log "Preflight result: SKIP (exit 0)"
