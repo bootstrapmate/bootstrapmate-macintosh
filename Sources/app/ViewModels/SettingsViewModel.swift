@@ -258,6 +258,7 @@ final class SettingsViewModel {
         args.append(dryRun ? "--dry-run" : "--no-dry-run")
         args.append(reboot ? "--reboot" : "--no-reboot")
         args.append(silentMode ? "--silent" : "--no-silent")
+        args.append(userscriptOnly ? "--userscript" : "--no-userscript")
         if !enableDialog { args.append("--no-dialog") }
         if !dialogTitle.isEmpty && dialogTitle != "Setting up your Mac" {
             args.append(contentsOf: ["--dialog-title", dialogTitle])

@@ -296,6 +296,10 @@ public final class Logger {
         shared?.silentMode = silent
     }
 
+    public static func setVerboseConsole(_ verbose: Bool) {
+        shared?.verboseConsole = verbose
+    }
+
     /// Records the mode the preflight chose: skip, baseline or provisioning.
     public static func setRunType(_ runType: String) {
         shared?.writeToFile(level: .info, "Run type: \(runType)")
