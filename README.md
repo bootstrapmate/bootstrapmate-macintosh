@@ -4,17 +4,17 @@ A bootstrapping tool for Mac device provisioning that downloads and installs pac
 
 ## Features
 
-- Universal binary (arm64 + x86_64)
+- Apple silicon (arm64) binary
 - Automated package installation from JSON manifest
 - SwiftDialog integration for UI feedback
-- Session tracking and resume capability
+- Session tracking, with interrupted runs recorded
 - Network-aware with retry logic
 - LaunchDaemon for automatic execution
 - Comprehensive logging
 
 ## Requirements
 
-macOS 14 or later, on the Macs it runs on. The settings app uses the Observation framework and SwiftUI APIs that first shipped in macOS 14, so that is the lowest release the package can build for. Nothing needs macOS 15. The floor is set in `Package.swift`, as `LSMinimumSystemVersion` in `packaging/resources/Info.plist.template`, and in `packaging/scripts/preinstall`, which refuses the install on an older Mac rather than leaving a daemon there that cannot launch. A unit test fails if the three disagree.
+macOS 14 or later on Apple silicon, for the Macs it runs on. The release and `make build` packages are built for arm64 only. The settings app uses the Observation framework and SwiftUI APIs that first shipped in macOS 14, so that is the lowest release the package can build for. Nothing needs macOS 15. The floor is set in `Package.swift`, as `LSMinimumSystemVersion` in `packaging/resources/Info.plist.template`, and in `packaging/scripts/preinstall`, which refuses the install on an older Mac rather than leaving a daemon there that cannot launch. A unit test fails if the three disagree.
 
 ## Install layout
 
@@ -22,14 +22,14 @@ The package installs `/Applications/Utilities/Managed Bootstrap Install.app`. Th
 
 In the settings app, a setting a configuration profile manages is gray and read-only; only the profile changes it. Any other setting can be edited, and Save asks for an administrator name and password before the helper writes it, so a standard user cannot change machine settings. When a profile manages every setting, the window is read-only. The authorization header is never shown or edited there: the window reports only whether one is set, and the helper refuses to write the `headers` key.
 
-Builds before the rename installed the app as `/Applications/Utilities/BootstrapMate.app`. An upgrade removes that bundle in the postinstall, after the new CLI is in place and both daemons have been reloaded from the new bundle, so a Mac never has two apps. Scripts that look for the CLI should use `/usr/local/bin/managedbootstrapinstall`, which works for both layouts.
+Builds before the rename installed the app as `/Applications/Utilities/BootstrapMate.app`. An upgrade removes that bundle in the postinstall, after the new CLI is in place and the daemons have been reloaded from the new bundle (the provisioning daemon is left alone while a run is in progress), so a Mac never has two apps. Scripts that look for the CLI should use `/usr/local/bin/managedbootstrapinstall`, which works for both layouts.
 
 ## Versioning
 
 BootstrapMate uses date-based versioning: `YYYY.MM.DD.HHMM`
 
 Examples:
-- `2026.02.08.2230` - Built February 8, 2026 at 22:30 UTC
+- `2026.02.08.2230` - Built February 8, 2026 at 22:30
 - Auto-generated from build timestamp unless `VERSION` is specified
 
 `--version`, `tool_version` in `session.json` and `last-run.json`, and the report all give the installed build's version, read from the app bundle's `Info.plist` (`CFBundleShortVersionString` plus `CFBundleVersion`). A binary run outside the bundle falls back to the version the Makefile or release workflow stamped in at build time, or `dev` for a plain `swift build`.
@@ -43,8 +43,7 @@ Check installed version:
 
 ### Prerequisites
 
-- macOS 14 or later
-- Xcode Command Line Tools
+- Xcode 26 or later, on a macOS version that runs it (the app icon is compiled with `actool`, which the Command Line Tools do not include)
 - Swift 6.0 or later
 - Apple Developer ID certificates for signing
 
@@ -91,7 +90,7 @@ make build
 ```
 
 This will:
-1. Compile the Swift binary (universal: arm64 + x86_64)
+1. Compile the Swift binary (arm64)
 2. Create the app bundle structure
 3. Sign the binary and app bundle
 4. Build the installer package
@@ -123,7 +122,7 @@ make build \
 
 ## Manifest item fields
 
-Every item in `preflight`, `setupassistant` and `userland` takes the same fields. `examples/manifest.yaml` and `examples/manifest.json` show each one in use.
+Every item in `preflight`, `setupassistant` and `userland` takes the same fields. `examples/manifest.yaml` and `examples/manifest.json` show each one except `baseline` in use.
 
 | Field | Required | Default | Meaning |
 |---|---|---|---|
@@ -160,11 +159,11 @@ BootstrapMate runs as root, so it acts only on files no other account could have
 
 Packages are not downloaded when nothing has changed. A package whose receipt shows the manifest's version is skipped before any download. In a baseline run, so is a package file whose hash is already in the install ledger, unless its receipt now shows an older version. Downloaded files stay in the cache while `retainCache` is true, so an unchanged script is not downloaded again either.
 
-The LaunchDaemon runs once when it is loaded (`RunAtLoad`) and has no `KeepAlive` or schedule. Every run, including one that fails to load its manifest, removes the daemon when it finishes.
+The LaunchDaemon runs once when it is loaded (`RunAtLoad`) and has no `KeepAlive` or schedule. A run removes the daemon when it finishes, including one that fails to load its manifest. A dry run, a `--userscript` run and an interrupted run leave it in place.
 
 ## Dry run
 
-`managedbootstrapinstall --dry-run` (or the `dryRun` managed preference) rehearses a manifest against a real Mac without changing it. Every item is downloaded and its hash checked, and every package's signature is checked, so a broken URL, a stale hash or an untrusted package fails the rehearsal just as it would fail a real run. Nothing is installed, no script runs (preflight included), nothing is added to the install ledger, and the run does not reboot, post a report, mark the Mac complete or remove its LaunchDaemon. Because the preflight does not run, a dry run always rehearses the full provisioning path. Items are logged as `[Dry Run] Would install` or `[Dry Run] Would run`, recorded as skipped, and the session's run type is `dry-run`.
+`managedbootstrapinstall --dry-run` (or the `dryRun` managed preference) rehearses a manifest against a real Mac without changing it. Items are downloaded and their hashes checked, and package signatures are checked (a package already installed at the manifest's version, or an item for another architecture, is skipped as usual), so a broken URL, a stale hash or an untrusted package fails the rehearsal just as it would fail a real run. Nothing is installed, no script runs (preflight included), nothing is added to the install ledger, and the run does not reboot, post a report, mark the Mac complete or remove its LaunchDaemon. Because the preflight does not run, a dry run always rehearses the full provisioning path. Items are logged as `[Dry Run] Would install` or `[Dry Run] Would run`, recorded as skipped, and the session's run type is `dry-run`.
 
 ## HTTP redirects
 
@@ -180,9 +179,9 @@ The header comes from the first of these that gives one:
 2. The `headers` managed preference (also `Headers` or `AuthorizationHeader`), when it is not empty.
 3. The file `/Library/Managed Bootstrap/Secrets/AuthorizationHeader`.
 
-The Settings window runs the tool as root through the privileged helper, with a manifest URL any user can type. So a header from the preferences or the file is used only when the run's manifest URL is https on the host the administrator configured:
+The Settings window runs the tool as root through the privileged helper, and an administrator can give that run any manifest URL. So a header from the preferences or the file is used only when the run's manifest URL is https on the host the administrator configured:
 
-- The file's header needs a manifest URL forced by a configuration profile (`url` in `com.github.bootstrapmate`), and the run's manifest URL must be on that host. A `url` in `/Library/Preferences` does not count, because the helper writes it for any user. Without a profile-managed URL the file is not used.
+- The file's header needs a manifest URL forced by a configuration profile (`url` in `com.github.bootstrapmate`), and the run's manifest URL must be on that host. A `url` in `/Library/Preferences` does not count, because the Settings window can write it. Without a profile-managed URL the file is not used.
 - The preference header needs the run's manifest URL on the host of the profile-managed URL, or, with no profile, of the `url` preference. A `--jsonurl` on another host never inherits it.
 - A header given with `--headers` is the caller's own and is not checked this way.
 
@@ -208,7 +207,7 @@ With no header from any of the three, no `Authorization` header is sent.
 
 ## Managed preferences
 
-BootstrapMate reads these keys from the `com.github.bootstrapmate` domain, normally delivered in a configuration profile. `examples/config.mobileconfig` sets each one. The reporting and signature keys are covered in their own sections below.
+BootstrapMate reads these keys from the `com.github.bootstrapmate` domain, normally delivered in a configuration profile. `examples/config.mobileconfig` sets all of them except `dryRun`, `forceRunFile` and `userlandLoginTimeout`. The reporting and signature keys are covered in their own sections below.
 
 | Key | Type | Default | Effect |
 |---|---|---|---|
@@ -251,15 +250,18 @@ When a configuration profile forces swiftDialog's `AuthorisationKey`, dialog sho
 
 ```
 Sources/
-  BootstrapMateCore/      - Core library code
+  core/                   - Core library (BootstrapMateCore)
     Managers/             - Business logic managers
     Utilities/            - Shared utilities and constants
-  BootstrapMateCLI/       - Command-line executable
+    XPC/                  - Privileged helper protocol and policy
+  cli/                    - Command-line interface
+  app/                    - Settings app and the executable's entry point
+  helper/                 - Privileged helper
 Tests/
   BootstrapMateCoreTests/ - Test suite
 packaging/                - Installer source files
-  scripts/                - Postinstall scripts
-  LaunchDaemons/          - LaunchDaemon plist
+  scripts/                - Preinstall and postinstall scripts
+  LaunchDaemons/          - LaunchDaemon plists
   resources/              - App bundle resources
 resources/                - Build assets (icons, tooling scripts)
   BootstrapMate.icon/     - App icon source assets
@@ -267,10 +269,10 @@ resources/                - Build assets (icons, tooling scripts)
 examples/                 - Configuration and manifest examples
   manifest.json           - Example JSON bootstrap manifest
   manifest.yaml           - Example YAML bootstrap manifest
-  BootstrapMate-Config.mobileconfig - Example MDM configuration profile
+  config.mobileconfig     - Example MDM configuration profile
   preflight.sh            - Example pre-bootstrap device validation script
   .env.example            - Environment configuration template
-  setup-credentials.example.sh - Build credentials setup example
+  setup-credentials.sh    - Build credentials setup example
 ```
 
 ### Testing
@@ -282,8 +284,8 @@ swift test
 # Build debug version
 swift build
 
-# Build release (universal)
-swift build -c release --arch arm64 --arch x86_64
+# Build release
+swift build -c release --arch arm64
 ```
 
 ### Version Control
@@ -314,7 +316,7 @@ The POST is best-effort: it is bounded by a short timeout and never fails the ru
 
 ### Session run type
 
-Each run's `session.json` carries a `run_type` set from the preflight's decision: `skip`, `baseline` or `provisioning`. A run with no preflight, or whose preflight failed, stays `provisioning`.
+Each run's `session.json` carries a `run_type` set from the preflight's decision: `skip`, `baseline` or `provisioning`; a dry run is `dry-run`. A run with no preflight, or whose preflight failed, stays `provisioning`.
 
 ### Last-run summary
 
