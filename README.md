@@ -14,7 +14,7 @@ A bootstrapping tool for Mac device provisioning that downloads and installs pac
 
 ## Requirements
 
-macOS 14 or later on Apple silicon, for the Macs it runs on. The release and `make build` packages are built for arm64 only. The settings app uses the Observation framework and SwiftUI APIs that first shipped in macOS 14, so that is the lowest release the package can build for. Nothing needs macOS 15. The floor is set in `Package.swift`, as `LSMinimumSystemVersion` in `packaging/resources/Info.plist.template`, and in `packaging/scripts/preinstall`, which refuses the install on an older Mac rather than leaving a daemon there that cannot launch. A unit test fails if the three disagree.
+macOS 14 or later on Apple silicon, for the Macs it runs on. The release and `make build` packages are built for arm64 only. The settings app uses the Observation framework and SwiftUI APIs that first shipped in macOS 14, so that is the lowest release the package can build for. Nothing needs macOS 15. The floor is set in `Package.swift`, as `LSMinimumSystemVersion` in `packaging/resources/Info.plist.template`, and in `packaging/scripts/preinstall`, which refuses the install on an older Mac, or on an Intel Mac, rather than leaving a daemon there that cannot launch. A unit test fails if the three disagree.
 
 ## Install layout
 
@@ -159,7 +159,7 @@ BootstrapMate runs as root, so it acts only on files no other account could have
 
 Packages are not downloaded when nothing has changed. A package whose receipt shows the manifest's version is skipped before any download. In a baseline run, so is a package file whose hash is already in the install ledger, unless its receipt now shows an older version. Downloaded files stay in the cache while `retainCache` is true, so an unchanged script is not downloaded again either.
 
-The LaunchDaemon runs once when it is loaded (`RunAtLoad`) and has no `KeepAlive` or schedule. A run removes the daemon when it finishes, including one that fails to load its manifest. A dry run, a userscript-only run and an interrupted run leave it in place.
+The LaunchDaemon runs once when it is loaded (`RunAtLoad`) and has no `KeepAlive` or schedule. A run removes the daemon when it finishes, including one that fails to load its manifest. A userscript-only run that the daemon itself started, as with the `userscriptOnly` preference, removes it too. A dry run, an interrupted run and a userscript-only run started any other way leave it in place.
 
 ## Dry run
 

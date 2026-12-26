@@ -343,6 +343,7 @@ struct BootstrapMate: ParsableCommand {
             Logger.info("Running in userscript-only mode")
             let userscriptSuccess = ScriptManager.shared.runUserScriptOnly()
             Logger.writeSessionSummary()
+            finishUserscriptRun(dryRun: effectiveConfig.dryRun)
             Foundation.exit(userscriptSuccess ? 0 : 1)
         }
         
