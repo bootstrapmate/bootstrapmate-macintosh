@@ -702,6 +702,20 @@ public enum SessionTeardown {
     }
 }
 
+/// Ends a userscript-only run. When the run is the one-shot daemon's own, as
+/// with the userscriptOnly preference, the daemon is removed so it does not run
+/// again at every boot. launchd names the job in XPC_SERVICE_NAME. A run
+/// started any other way, by hand or from a LaunchAgent, provisioned nothing
+/// and leaves a pending daemon in place.
+public func finishUserscriptRun(
+    dryRun: Bool,
+    environment: [String: String] = ProcessInfo.processInfo.environment,
+    finishRun: () -> Void = registerCleanupTasks
+) {
+    guard !dryRun, environment["XPC_SERVICE_NAME"] == BootstrapMateConstants.daemonIdentifier else { return }
+    finishRun()
+}
+
 public func registerCleanupTasks() {
     // One-shot teardown: the bootstrap daemon removes itself when the run
     // completes so launchd never re-runs it. The plist file is deleted first

@@ -7,7 +7,7 @@
 #   1. Copy to setup-credentials.sh (or similar)
 #   2. Update with your certificates and Team ID
 #   3. source setup-credentials.sh
-#   4. Run: ./build.sh 1.0.0
+#   4. Run from the repository root: make build
 
 # Code signing certificate (Developer ID Application)
 export SIGNING_IDENTITY_APP="Developer ID Application: Your Organization (TEAMID)"
@@ -33,5 +33,5 @@ echo "  Pkg signing: ${SIGNING_IDENTITY_PKG}"
 echo "  Team ID: ${NOTARIZATION_TEAM_ID}"
 echo ""
 echo "Ready to build:"
-echo "  ./build.sh 1.0.0"
+echo "  make build"
 echo ""

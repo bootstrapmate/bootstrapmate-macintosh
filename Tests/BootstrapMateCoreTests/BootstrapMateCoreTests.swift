@@ -2572,3 +2572,106 @@ extension DryRunTests {
 private final class ExitBox: @unchecked Sendable {
     var value: Int32?
 }
+
+// MARK: - Userscript-only teardown Tests
+
+@Suite("Userscript-only teardown Tests")
+struct UserscriptTeardownTests {
+
+    private func removals(dryRun: Bool, serviceName: String?) -> Int {
+        var count = 0
+        let environment = serviceName.map { ["XPC_SERVICE_NAME": $0] } ?? [:]
+        finishUserscriptRun(dryRun: dryRun, environment: environment) { count += 1 }
+        return count
+    }
+
+    @Test("The one-shot daemon's own userscript-only run removes it")
+    func daemonRunRemovesDaemon() {
+        #expect(removals(dryRun: false, serviceName: BootstrapMateConstants.daemonIdentifier) == 1)
+    }
+
+    @Test("A dry run, or a run started some other way, leaves the daemon alone")
+    func otherRunsLeaveDaemon() {
+        #expect(removals(dryRun: true, serviceName: BootstrapMateConstants.daemonIdentifier) == 0)
+        #expect(removals(dryRun: false, serviceName: "0") == 0)
+        #expect(removals(dryRun: false, serviceName: "com.github.bootstrapmate.helper") == 0)
+        #expect(removals(dryRun: false, serviceName: nil) == 0)
+    }
+}
+
+// MARK: - Package architecture Tests
+
+@Suite("Package architecture Tests")
+struct PackageArchitectureTests {
+
+    private var root: URL {
+        URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+    }
+
+    /// Runs the preinstall with `sysctl` and `sw_vers` replaced by stubs.
+    private func preinstall(arm64: Bool) throws -> (status: Int32, message: String) {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("preinstall-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        // An Intel Mac has no hw.optional.arm64, so sysctl prints nothing and fails.
+        let stubs = [
+            "sysctl": arm64 ? "echo 1" : "exit 1",
+            "sw_vers": "echo 15.0"
+        ]
+        var script = try String(
+            contentsOf: root.appendingPathComponent("packaging/scripts/preinstall"), encoding: .utf8
+        )
+        for (name, body) in stubs {
+            let stub = directory.appendingPathComponent(name)
+            try "#!/bin/sh\n\(body)\n".write(to: stub, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: stub.path)
+            for prefix in ["/usr/sbin/", "/usr/bin/"] {
+                script = script.replacingOccurrences(of: prefix + name, with: stub.path)
+            }
+        }
+        let copy = directory.appendingPathComponent("preinstall")
+        try script.write(to: copy, atomically: true, encoding: .utf8)
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        process.arguments = [copy.path]
+        let errors = Pipe()
+        process.standardError = errors
+        try process.run()
+        let data = errors.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return (process.terminationStatus, String(decoding: data, as: UTF8.self))
+    }
+
+    @Test("The preinstall refuses an Intel Mac and says why")
+    func refusesIntel() throws {
+        let result = try preinstall(arm64: false)
+        #expect(result.status == 1)
+        #expect(result.message.contains("Apple silicon"))
+    }
+
+    @Test("The preinstall accepts an Apple silicon Mac")
+    func acceptsAppleSilicon() throws {
+        #expect(try preinstall(arm64: true).status == 0)
+    }
+
+    @Test("Setup scripts only tell the reader to run files that exist", arguments: [
+        "examples/setup-credentials.sh", "resources/setup-notarization.sh"
+    ])
+    func setupScriptsNameRealCommands(path: String) throws {
+        let text = try String(contentsOf: root.appendingPathComponent(path), encoding: .utf8)
+        let regex = try NSRegularExpression(pattern: #"\./([A-Za-z0-9_-]+\.sh)"#)
+        for match in regex.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+            let name = String(text[try #require(Range(match.range(at: 1), in: text))])
+            #expect(
+                FileManager.default.fileExists(atPath: root.appendingPathComponent(name).path),
+                "\(path) says to run ./\(name)"
+            )
+        }
+    }
+}
