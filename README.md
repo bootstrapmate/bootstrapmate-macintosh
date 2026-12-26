@@ -364,3 +364,7 @@ Managed-preference keys (domain `com.github.bootstrapmate`):
 CLI equivalents: `--no-verify-signature`, `--expected-team-id <TEAMID>`, `--allow-unsigned`.
 
 Per-item manifest overrides (fall back to the global config): `expectedTeamID`, `allowUnsigned`.
+
+## Documentation
+
+The [wiki](https://github.com/bootstrapmate/bootstrapmate-macintosh/wiki) is published from the [`wiki/`](wiki) folder. Change a page there by pull request; edits made directly on the wiki are overwritten.
