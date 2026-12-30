@@ -11,8 +11,24 @@ import Foundation
 public final class DialogManager {
     nonisolated(unsafe) public static let shared = DialogManager()
     
+    /// Where the dialog command lives, in the order tried: inside the Managed
+    /// Notifications Dialog app, then the link older builds of that tool
+    /// installed, which is all a Mac that has not been upgraded has.
+    static let dialogPathCandidates = [
+        "/Applications/Utilities/Managed Notifications Dialog.app/Contents/MacOS/managednotificationsdialog",
+        "/usr/local/bin/dialog"
+    ]
+
+    /// The first candidate that is an executable file, or nil when none is.
+    static func resolveDialogPath(
+        candidates: [String] = dialogPathCandidates,
+        isExecutable: (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) }
+    ) -> String? {
+        candidates.first(where: isExecutable)
+    }
+
     // SwiftDialog paths
-    private let dialogPath = "/usr/local/bin/dialog"
+    private let dialogPath: String
     private let defaultCommandFile = "/var/tmp/dialog.log"
     /// The swiftDialog authorisation key, for when a configuration profile
     /// forces AuthorisationKey and dialog shows nothing to a caller without it.
@@ -28,10 +44,12 @@ public final class DialogManager {
     
     private init() {
         self.commandFilePath = defaultCommandFile
-        self.isAvailable = FileManager.default.fileExists(atPath: dialogPath)
+        let resolved = Self.resolveDialogPath()
+        self.dialogPath = resolved ?? Self.dialogPathCandidates[0]
+        self.isAvailable = resolved != nil
         
         if !isAvailable {
-            Logger.debug("SwiftDialog not found at \(dialogPath) - running in headless mode")
+            Logger.debug("SwiftDialog not found at \(Self.dialogPathCandidates.joined(separator: " or ")) - running in headless mode")
         }
     }
     

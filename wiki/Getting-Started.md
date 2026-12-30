@@ -24,9 +24,9 @@ Install it on the test Mac:
 sudo installer -pkg BootstrapMate-2026.10.06.1846.pkg -target /
 ```
 
-The package installs `/Applications/Utilities/Managed Bootstrap Install.app` and links the CLI
-inside it at `/usr/local/bin/managedbootstrapinstall` and
-`/usr/local/bootstrapmate/managedbootstrapinstall`. The postinstall script also loads
+The package installs `/Applications/Utilities/Managed Bootstrap Install.app` and writes
+`/etc/paths.d/bootstrapmate`, which puts the CLI inside it on `PATH` in a new Terminal window.
+It creates no symlinks. The postinstall script also loads
 `/Library/LaunchDaemons/com.github.bootstrapmate.plist`, which starts a run immediately,
 passing only `--cli`, so no settings come from the command line. With no manifest URL configured yet that run waits up to 300 seconds for a
 management profile, logs `Management configuration not received within 300s`, then exits 1 and

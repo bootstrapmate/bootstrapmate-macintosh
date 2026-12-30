@@ -9,8 +9,8 @@ Munki. A second mode, baseline, lets the same manifest bring the tooling on an
 already-provisioned Mac back to the published versions without provisioning it again.
 
 The package installs as `/Applications/Utilities/Managed Bootstrap Install.app`. The
-command-line tool inside it is `managedbootstrapinstall`, linked onto `PATH` at
-`/usr/local/bin/managedbootstrapinstall`. The project, the LaunchDaemon label
+command-line tool inside it is `managedbootstrapinstall`, put on `PATH` by
+`/etc/paths.d/bootstrapmate`, with no symlink. The project, the LaunchDaemon label
 `com.github.bootstrapmate`, the preference domain and the package identifier all keep the
 BootstrapMate name.
 

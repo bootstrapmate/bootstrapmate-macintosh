@@ -1,6 +1,7 @@
 #!/bin/zsh
 # BootstrapMate postinstall
-# Sets up symlink, log directory, and loads the LaunchDaemon
+# Puts the command on PATH, removes links older builds left, sets up the log
+# directory, and loads the LaunchDaemons
 
 set -e
 
@@ -70,16 +71,51 @@ reload_daemon() {
     return 1
 }
 
+# Remove what older builds of this package left outside the app: the links to
+# the command and the placeholder that created their directory. A path goes
+# only when it is a symlink into this app or the pre-rename app; anything else
+# at the same path belongs to someone else and stays.
+remove_legacy_links() {
+    local link target
+    for link in "${LEGACY_LINKS[@]}"; do
+        [[ -L "${link}" ]] || continue
+        target=$(readlink "${link}")
+        case "${target}" in
+            "${APP_PATH}/"*|"${LEGACY_APP_PATH}/"*)
+                rm -f "${link}"
+                log "Removed legacy link: ${link} -> ${target}"
+                ;;
+            *)
+                log "Left alone, not a link into this app: ${link} -> ${target}"
+                ;;
+        esac
+    done
+    # The placeholder was an empty file in the package payload.
+    if [[ -f "${LEGACY_DIR}/.placeholder" && ! -L "${LEGACY_DIR}/.placeholder" && ! -s "${LEGACY_DIR}/.placeholder" ]]; then
+        rm -f "${LEGACY_DIR}/.placeholder"
+    fi
+    # Only an empty directory goes.
+    if [[ -d "${LEGACY_DIR}" && ! -L "${LEGACY_DIR}" ]]; then
+        rmdir "${LEGACY_DIR}" 2>/dev/null && log "Removed empty legacy directory: ${LEGACY_DIR}" || true
+    fi
+}
+
 log "=== BootstrapMate postinstall started ==="
 
 APP_PATH="${ROOT}/Applications/Utilities/Managed Bootstrap Install.app"
 # The app was BootstrapMate.app before the rename; an upgrade removes it.
 LEGACY_APP_PATH="${ROOT}/Applications/Utilities/BootstrapMate.app"
 BINARY_PATH="${APP_PATH}/Contents/MacOS/managedbootstrapinstall"
-SYMLINK_DIR="${ROOT}/usr/local/bootstrapmate"
-SYMLINK_PATH="${SYMLINK_DIR}/managedbootstrapinstall"
-# On PATH, the way other management tools expose a CLI that lives in an app bundle.
-PATH_SYMLINK="${ROOT}/usr/local/bin/managedbootstrapinstall"
+# The command reaches PATH through this file. Nothing links to the app.
+PATHS_D_FILE="${ROOT}/etc/paths.d/bootstrapmate"
+# Older builds linked the command here and shipped a placeholder to create the
+# directory. An upgrade removes them.
+LEGACY_DIR="${ROOT}/usr/local/bootstrapmate"
+LEGACY_LINKS=(
+    "${ROOT}/usr/local/bin/managedbootstrapinstall"
+    "${LEGACY_DIR}/managedbootstrapinstall"
+    "${LEGACY_DIR}/installapplications"
+)
 LAUNCHDAEMON_PATH="${ROOT}/Library/LaunchDaemons/com.github.bootstrapmate.plist"
 
 # Managed Bootstrap directory structure
@@ -107,27 +143,19 @@ if [[ -x "${BINARY_PATH}" ]]; then
     # Get binary info
     log "Binary architecture: $(file "${BINARY_PATH}")"
     
-    # Create symlink directory and symlink
-    rm -f "${SYMLINK_DIR}/.placeholder" 2>/dev/null || true
-    mkdir -p "${SYMLINK_DIR}"
-    ln -sf "${BINARY_PATH}" "${SYMLINK_PATH}"
-    log "Symlink created: ${SYMLINK_PATH} -> ${BINARY_PATH}"
-    mkdir -p "$(dirname "${PATH_SYMLINK}")"
-    ln -sf "${BINARY_PATH}" "${PATH_SYMLINK}"
-    log "Symlink created: ${PATH_SYMLINK} -> ${BINARY_PATH}"
+    VER=$("${BINARY_PATH}" --version 2>&1 || echo "version check failed")
+    log "Version: ${VER}"
 
-    # Hard cut: drop the legacy installapplications symlink from prior versions
-    rm -f "${SYMLINK_DIR}/installapplications" 2>/dev/null || true
-    
-    # Verify symlink works
-    if [[ -x "${SYMLINK_PATH}" ]]; then
-        log "Symlink is executable"
-        VER=$("${SYMLINK_PATH}" --version 2>&1 || echo "version check failed")
-        log "Version: ${VER}"
-    else
-        log "ERROR: Symlink is not executable!"
-    fi
-    
+    # Put the app's own executable on PATH, with no link or wrapper in between.
+    # The line names the boot volume path, also under a test root.
+    mkdir -p "$(dirname "${PATHS_D_FILE}")"
+    echo "${APP_PATH#${ROOT}}/Contents/MacOS" > "${PATHS_D_FILE}"
+    chmod 644 "${PATHS_D_FILE}"
+    chown root:wheel "${PATHS_D_FILE}" 2>/dev/null || [[ -n "${ROOT}" ]]
+    log "PATH entry written: ${PATHS_D_FILE}"
+
+    remove_legacy_links
+
     # Prepare the persistent XPC job before starting one-shot provisioning.
     HELPER_LABEL="com.github.bootstrapmate.helper"
     HELPER_LD_PATH="${APP_PATH}/Contents/Library/LaunchDaemons/${HELPER_LABEL}.plist"

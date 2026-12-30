@@ -13,7 +13,7 @@ public enum BuildInfo {
     /// The running build's version, e.g. 2026.10.05.0926.
     ///
     /// Read from the Info.plist of the app bundle holding the executable,
-    /// following symlinks so the /usr/local/bin link resolves to the bundle.
+    /// following symlinks so a link to the command resolves to the bundle.
     /// Falls back to the version stamped in at build time.
     public static func version(executablePath: String? = nil) -> String {
         let path = executablePath ?? Bundle.main.executablePath ?? CommandLine.arguments.first ?? ""

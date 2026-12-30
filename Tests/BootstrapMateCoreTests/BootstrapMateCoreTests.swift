@@ -1242,9 +1242,33 @@ struct AppRenameUpgradeTests {
         #expect(BootstrapMateConstants.executablePath.hasPrefix(newApp + "/"))
     }
 
-    @Test("An upgrade from BootstrapMate.app leaves one app, repointed links and the state untouched")
+    @Test("An upgrade from BootstrapMate.app leaves one app, no links, a PATH entry and the state untouched")
     func upgradeOverOldLayout() throws {
         _ = try runUpgrade(runningPid: nil)
+    }
+
+    @Test("An upgrade leaves alone anything at the old paths that is not a link into the app")
+    func upgradeLeavesUnrelatedFilesAlone() throws {
+        let fm = FileManager.default
+        let bin = "/usr/local/bin/managedbootstrapinstall"
+        let dir = "/usr/local/bootstrapmate"
+        _ = try runUpgrade(runningPid: nil, unrelated: { root in
+            // A script someone else put at the PATH name, a link in the old
+            // directory that points elsewhere, and a file of their own there.
+            try fm.removeItem(atPath: root + bin)
+            try self.write("#!/bin/sh\necho mine\n", to: root + bin, executable: true)
+            try fm.removeItem(atPath: root + dir + "/managedbootstrapinstall")
+            try fm.createSymbolicLink(atPath: root + dir + "/managedbootstrapinstall", withDestinationPath: "/usr/bin/true")
+            try self.write("keep", to: root + dir + "/notes.txt")
+        }, verify: { root in
+            #expect(fm.contents(atPath: root + bin) == Data("#!/bin/sh\necho mine\n".utf8))
+            let foreignLink = try fm.destinationOfSymbolicLink(atPath: root + dir + "/managedbootstrapinstall")
+            #expect(foreignLink == "/usr/bin/true")
+            #expect(fm.contents(atPath: root + dir + "/notes.txt") == Data("keep".utf8))
+            // Ours still go: the old-name link and the placeholder.
+            #expect((try? fm.destinationOfSymbolicLink(atPath: root + dir + "/installapplications")) == nil)
+            #expect(fm.fileExists(atPath: root + dir + "/.placeholder") == false)
+        })
     }
 
     @Test("An upgrade during a run never boots the running job out; an idle one is reloaded")
@@ -1265,7 +1289,13 @@ struct AppRenameUpgradeTests {
     }
 
     /// Runs the postinstall over the pre-rename layout and returns its log.
-    private func runUpgrade(runningPid: String?) throws -> String {
+    /// `unrelated` puts something that is not ours at one of the old paths;
+    /// `verify` inspects the root after the script has run.
+    private func runUpgrade(
+        runningPid: String?,
+        unrelated: ((String) throws -> Void)? = nil,
+        verify: ((String) throws -> Void)? = nil
+    ) throws -> String {
         let fm = FileManager.default
         let root = NSTemporaryDirectory() + "bootstrapmate-upgrade-" + UUID().uuidString
         defer { try? fm.removeItem(atPath: root) }
@@ -1285,6 +1315,14 @@ struct AppRenameUpgradeTests {
             atPath: root + "/usr/local/bin/managedbootstrapinstall",
             withDestinationPath: root + oldApp + "/Contents/MacOS/managedbootstrapinstall"
         )
+        // The first builds linked the command under its old name, and every
+        // build until now shipped a placeholder to create the directory.
+        try fm.createSymbolicLink(
+            atPath: root + "/usr/local/bootstrapmate/installapplications",
+            withDestinationPath: root + oldApp + "/Contents/MacOS/installapplications"
+        )
+        try write("", to: root + "/usr/local/bootstrapmate/.placeholder")
+        if let unrelated { try unrelated(root) }
         try write("{}", to: root + "/Library/Managed Bootstrap/installed.json")
         try write("{\"status\":\"completed\"}", to: root + "/Library/Managed Bootstrap/last-run.json")
         // An earlier build, or anything else, left the tree writable by others.
@@ -1322,10 +1360,25 @@ struct AppRenameUpgradeTests {
         #expect(fm.fileExists(atPath: root + oldApp) == false)
         #expect(fm.isExecutableFile(atPath: root + newApp + "/Contents/MacOS/managedbootstrapinstall"))
 
-        // Both CLI links point into the new bundle.
-        let newCLI = root + newApp + "/Contents/MacOS/managedbootstrapinstall"
-        #expect(try fm.destinationOfSymbolicLink(atPath: root + "/usr/local/bin/managedbootstrapinstall") == newCLI)
-        #expect(try fm.destinationOfSymbolicLink(atPath: root + "/usr/local/bootstrapmate/managedbootstrapinstall") == newCLI)
+        // The command is on PATH through paths.d, as the boot volume path.
+        let pathEntry = try String(contentsOfFile: root + "/etc/paths.d/bootstrapmate", encoding: .utf8)
+        #expect(pathEntry == newApp + "/Contents/MacOS\n")
+        #expect(BootstrapMateConstants.executablePath == newApp + "/Contents/MacOS/managedbootstrapinstall")
+
+        // Nothing links to the command, and the old links are gone.
+        if let verify {
+            try verify(root)
+        } else {
+            for link in ["/usr/local/bin/managedbootstrapinstall",
+                         "/usr/local/bootstrapmate/managedbootstrapinstall",
+                         "/usr/local/bootstrapmate/installapplications"] {
+                #expect((try? fm.destinationOfSymbolicLink(atPath: root + link)) == nil, "\(link) is still a link")
+                #expect(fm.fileExists(atPath: root + link) == false)
+            }
+            #expect(fm.fileExists(atPath: root + "/usr/local/bootstrapmate") == false)
+            // The directory other tools share stays.
+            #expect(fm.fileExists(atPath: root + "/usr/local/bin"))
+        }
 
         // launchd runs both jobs from the new bundle on the boot volume.
         #expect(programArguments(root + "/Library/LaunchDaemons/com.github.bootstrapmate.plist") == [BootstrapMateConstants.executablePath, "--cli"])
@@ -2055,6 +2108,16 @@ struct DialogAuthorisationKeyTests {
         #expect(DialogManager.dialogEnvironment(base: base, key: "k")["DIALOG_AUTH_KEY"] == "k")
         #expect(DialogManager.dialogEnvironment(base: base, key: nil)["DIALOG_AUTH_KEY"] == nil)
         #expect(DialogManager.dialogEnvironment(base: base, key: nil)["PATH"] == "/usr/bin")
+    }
+
+    @Test("Runs the dialog command inside its app, and the old link only when the app is not there")
+    func dialogPathPrefersTheApp() {
+        let inApp = "/Applications/Utilities/Managed Notifications Dialog.app/Contents/MacOS/managednotificationsdialog"
+        let link = "/usr/local/bin/dialog"
+        #expect(DialogManager.dialogPathCandidates == [inApp, link])
+        #expect(DialogManager.resolveDialogPath(isExecutable: { _ in true }) == inApp)
+        #expect(DialogManager.resolveDialogPath(isExecutable: { $0 == link }) == link)
+        #expect(DialogManager.resolveDialogPath(isExecutable: { _ in false }) == nil)
     }
 
     @Test("Treats an empty Authorization header as none")

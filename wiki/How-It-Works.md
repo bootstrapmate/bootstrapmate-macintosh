@@ -106,7 +106,8 @@ runs. See [Baseline Mode](Baseline-Mode).
 ## 6. Setup Assistant stage
 
 The SwiftDialog window opens only now, and only when the run is provisioning, the dialog is
-enabled, and `/usr/local/bin/dialog` exists. Skip and baseline runs never show one.
+enabled, and SwiftDialog is installed (inside `Managed Notifications Dialog.app`, or at
+`/usr/local/bin/dialog`). Skip and baseline runs never show one.
 
 **Setup Assistant** runs every item in `setupassistant`; in baseline mode, items carrying
 `"baseline": false` are left out and logged as excluded. A failing item is recorded and the loop

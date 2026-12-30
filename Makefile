@@ -24,7 +24,7 @@ PKG_ROOT = $(BUILD_DIR)/pkg-root
 PACKAGING_DIR = packaging
 SCRIPTS_DIR = $(BUILD_DIR)/scripts
 BINARY_NAME = managedbootstrapinstall
-BINARY_INSTALL_PATH = usr/local/bootstrapmate
+PATHS_D_FILE = etc/paths.d/bootstrapmate
 APP_BUNDLE_PATH = Applications/Utilities/Managed Bootstrap Install.app
 APP_MACOS_DIR = $(PKG_ROOT)/$(APP_BUNDLE_PATH)/Contents/MacOS
 APP_RESOURCES_DIR = $(PKG_ROOT)/$(APP_BUNDLE_PATH)/Contents/Resources
@@ -142,9 +142,9 @@ copy-binary: swift-build
 		--identifier com.github.bootstrapmate "$(SWIFT_BINARY)"
 	@install -m 755 "$(SWIFT_BINARY)" "$(APP_MACOS_DIR)/$(BINARY_NAME)"
 
-	# Create placeholder for symlink directory
-	@mkdir -p $(PKG_ROOT)/$(BINARY_INSTALL_PATH)
-	@touch $(PKG_ROOT)/$(BINARY_INSTALL_PATH)/.placeholder
+	# Put the app's executable on PATH, with no link or wrapper in between
+	@mkdir -p $(PKG_ROOT)/etc/paths.d
+	@echo "/$(APP_BUNDLE_PATH)/Contents/MacOS" > $(PKG_ROOT)/$(PATHS_D_FILE)
 	@echo "$(GREEN)✓ Binaries signed and copied to app bundle$(NC)"
 
 compile-icon:

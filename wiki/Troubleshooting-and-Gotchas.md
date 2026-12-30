@@ -39,8 +39,8 @@ load evidence; and `/var/tmp/dialog.log` the SwiftDialog command stream.
 Either the package never installed, or the daemon never loaded, or a run already completed and
 tore the daemon down.
 
-Check `/tmp/bootstrapmate-postinstall.log` first. It records directory creation, the symlinks,
-the version check, and `LaunchDaemon ready: <label>` for each daemon (or a line saying a run in
+Check `/tmp/bootstrapmate-postinstall.log` first. It records directory creation, the version check,
+the `PATH` entry, any link from an earlier build it removed, and `LaunchDaemon ready: <label>` for each daemon (or a line saying a run in
 progress was left alone). If that
 file does not exist, the package did not install — look at your MDM's command status. On a Mac
 older than macOS 14 the preinstall refuses the install. `pkgutil --pkg-info com.github.bootstrapmate`
@@ -226,10 +226,11 @@ to overwrite it. Change it in the profile.
 **Nothing appears on screen during a run.**
 
 The window opens only on a provisioning run: skip and baseline runs never show one. On a
-provisioning run, BootstrapMate looks for SwiftDialog at `/usr/local/bin/dialog` once, when the
-dialog code first loads. If it is not there it runs headless and every dialog call becomes a
+provisioning run, BootstrapMate looks for SwiftDialog once, when the dialog code first loads: first at
+`/Applications/Utilities/Managed Notifications Dialog.app/Contents/MacOS/managednotificationsdialog`,
+then at `/usr/local/bin/dialog`. If it is at neither it runs headless and every dialog call becomes a
 no-op; `bootstrap.log` carries the `DEBUG` line
-`SwiftDialog not found at /usr/local/bin/dialog - running in headless mode`. Installing
+`SwiftDialog not found at <the two paths> - running in headless mode`. Installing
 SwiftDialog later in the same run does not help.
 
 The dialog is also disabled by `enableDialog` set to `false`, `--no-dialog` or `--silent`.

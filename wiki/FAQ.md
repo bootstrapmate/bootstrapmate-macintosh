@@ -121,7 +121,8 @@ Macs may never see an interactive login, put the work in `setupassistant` instea
 
 ## Do I need SwiftDialog?
 
-No. BootstrapMate checks for `/usr/local/bin/dialog`; if it is not there the run is headless and
+No. BootstrapMate checks for the dialog command inside
+`/Applications/Utilities/Managed Notifications Dialog.app`, then at `/usr/local/bin/dialog`; if it is at neither the run is headless and
 every dialog call becomes a no-op. The run proceeds identically either way. You can also suppress
 the window with the `enableDialog` preference, `--no-dialog` or `--silent`. The title, message,
 icon and screen blur come from the `dialogTitle`, `dialogMessage`, `dialogIcon` and `blurScreen`

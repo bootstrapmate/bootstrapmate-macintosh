@@ -8,7 +8,8 @@ run the bootstrap again.
 
 BootstrapMate ships as a single flat installer package with the identifier
 `com.github.bootstrapmate`, named `BootstrapMate-<version>.pkg`. Its payload is the bootstrap
-LaunchDaemon plist, a placeholder that creates `/usr/local/bootstrapmate`, and one
+LaunchDaemon plist, `/etc/paths.d/bootstrapmate`, which adds the bundle's `Contents/MacOS` to
+`PATH`, and one
 non-relocatable app bundle:
 
 ```
@@ -40,10 +41,13 @@ The package's postinstall script runs as root and, in order:
    whole `/Library/Managed Bootstrap` tree `root:wheel` with group and other write removed, and
    sets the three directories to `755`. It does this before the daemon can start, so the first
    run always has somewhere to log, and anything an earlier build left there becomes root-only.
-2. Creates two symlinks to the CLI inside the app bundle —
-   `/usr/local/bootstrapmate/managedbootstrapinstall` and `/usr/local/bin/managedbootstrapinstall`
-   — removes the legacy `installapplications` symlink from earlier versions, and logs the
-   version the CLI reports.
+2. Logs the version the CLI reports and writes `/etc/paths.d/bootstrapmate`, whose one line is
+   `/Applications/Utilities/Managed Bootstrap Install.app/Contents/MacOS`. It creates no
+   symlinks. It removes the ones earlier builds left —
+   `/usr/local/bin/managedbootstrapinstall`, `/usr/local/bootstrapmate/managedbootstrapinstall`
+   and `/usr/local/bootstrapmate/installapplications` — each only when it is a symlink into the
+   app bundle, so an unrelated file at one of those paths stays. It also removes the empty
+   placeholder earlier builds shipped, and `/usr/local/bootstrapmate` itself once it is empty.
 3. Copies the helper's plist out of the bundle to
    `/Library/LaunchDaemons/com.github.bootstrapmate.helper.plist`, rewrites its
    `BundleProgram` key into an absolute `ProgramArguments` entry, boots out any loaded helper,
@@ -109,7 +113,8 @@ no `--jsonurl` and no manifest URL it rereads managed preferences once a second 
 seconds before logging `Management configuration not received within 300s` and continuing. If
 no manifest URL has arrived by then the run exits 1.
 
-Scripts and MDM extension attributes should call the CLI at `/usr/local/bin/managedbootstrapinstall`.
+Scripts and MDM extension attributes do not read `/etc/paths.d`, so they should call the CLI by
+its full path, `/Applications/Utilities/Managed Bootstrap Install.app/Contents/MacOS/managedbootstrapinstall`.
 `managedbootstrapinstall --last-run` is a ready-made one-line result for an MDM custom attribute.
 
 ## Re-running and repeating

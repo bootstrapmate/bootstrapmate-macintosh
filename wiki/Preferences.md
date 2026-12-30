@@ -144,7 +144,8 @@ does one DNS lookup as a last check and continues regardless. `--network-timeout
 * **Default**: `true`
 
 Shows the SwiftDialog progress window during a provisioning run, when SwiftDialog is installed
-at `/usr/local/bin/dialog`. `--no-dialog` and `--silent` turn the window off whatever this key
+at `/Applications/Utilities/Managed Notifications Dialog.app/Contents/MacOS/managednotificationsdialog`
+or at `/usr/local/bin/dialog`. `--no-dialog` and `--silent` turn the window off whatever this key
 says. Skip and baseline runs never show a window.
 
 ### `dialogTitle`
