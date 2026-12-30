@@ -113,8 +113,8 @@ no `--jsonurl` and no manifest URL it rereads managed preferences once a second 
 seconds before logging `Management configuration not received within 300s` and continuing. If
 no manifest URL has arrived by then the run exits 1.
 
-Scripts and MDM extension attributes do not read `/etc/paths.d`, so they should call the CLI by
-its full path, `/Applications/Utilities/Managed Bootstrap Install.app/Contents/MacOS/managedbootstrapinstall`.
+`/etc/paths.d` is read only by login shells. Manifest scripts, which run with a fixed `PATH`,
+and MDM extension attributes must call the CLI by its full in-app path, `/Applications/Utilities/Managed Bootstrap Install.app/Contents/MacOS/managedbootstrapinstall`.
 `managedbootstrapinstall --last-run` is a ready-made one-line result for an MDM custom attribute.
 
 ## Re-running and repeating

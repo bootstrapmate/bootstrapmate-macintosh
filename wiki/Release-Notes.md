@@ -32,9 +32,9 @@ defaults read /Applications/Utilities/BootstrapMate.app/Contents/Info CFBundleSh
   must call
   `/Applications/Utilities/Managed Bootstrap Install.app/Contents/MacOS/managedbootstrapinstall`
   instead. The progress window runs the dialog command inside `Managed Notifications Dialog.app`
-  when it is there, and `/usr/local/bin/dialog` otherwise. Manifest scripts now get the
-  directories listed in `/etc/paths.d` on `PATH`, after the system ones, so they can still call
-  such a tool by its bare name; see [Item Types](Item-Types).
+  when it is there, and `/usr/local/bin/dialog` otherwise. The `PATH` given to manifest scripts
+  is unchanged and does not include `/etc/paths.d`, so a script must call these tools by their
+  full in-app path; see [Item Types](Item-Types).
 * Publish a signed, notarized `-signed.pkg` beside the unsigned one (`855bc64`, PR #29).
 * Issue the `--reboot` restart before the run ends, stop noisy scripts hanging the run, and let the
   saved `reboot`, `dryRun` and `silentMode` settings apply when their flags are absent (`578fcd5`,
