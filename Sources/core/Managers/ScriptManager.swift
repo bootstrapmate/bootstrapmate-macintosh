@@ -12,6 +12,61 @@ public final class ScriptManager {
 
     private init() {}
 
+    /// The directories every manifest script gets on PATH, in order.
+    static let basePathDirectories = ["/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+
+    /// PATH for a manifest script: the system directories, then the
+    /// directories named by the files in /etc/paths.d, which is what
+    /// path_helper gives a login shell. A tool that puts itself on PATH that
+    /// way can then be called by bare name from a script.
+    ///
+    /// The scripts run as root, and a directory someone else can write to on
+    /// root's PATH lets them run code as root. So a file counts only when it is
+    /// a regular file, not a symlink, owned by root and writable by root alone,
+    /// and a directory is added only when it exists, is owned by root and is
+    /// writable by root alone. Added directories always come after the system
+    /// ones. `owner` is root; tests pass their own uid.
+    static func scriptPATH(pathsDirectory: String = "/etc/paths.d", owner: uid_t = 0) -> String {
+        var directories = basePathDirectories
+        for directory in pathsDirectoryEntries(pathsDirectory, owner: owner) where !directories.contains(directory) {
+            directories.append(directory)
+        }
+        return directories.joined(separator: ":")
+    }
+
+    /// The trusted directories listed under `pathsDirectory`: files in sorted
+    /// name order, one directory per line, without blank lines, relative
+    /// paths or repeats.
+    static func pathsDirectoryEntries(_ pathsDirectory: String, owner: uid_t) -> [String] {
+        // The folder itself must be trusted, or anyone could add a file to it.
+        var folder = stat()
+        guard stat(pathsDirectory, &folder) == 0, isTrusted(folder, type: S_IFDIR, owner: owner),
+              let names = try? FileManager.default.contentsOfDirectory(atPath: pathsDirectory) else { return [] }
+
+        var entries: [String] = []
+        for name in names.sorted() {
+            let file = pathsDirectory + "/" + name
+            // lstat, so a symlink is seen as one and skipped.
+            var info = stat()
+            guard lstat(file, &info) == 0, isTrusted(info, type: S_IFREG, owner: owner),
+                  let text = try? String(contentsOfFile: file, encoding: .utf8) else { continue }
+            for line in text.split(whereSeparator: \.isNewline) {
+                let directory = line.trimmingCharacters(in: .whitespaces)
+                // A colon would smuggle a second directory past the checks.
+                guard directory.hasPrefix("/"), !directory.contains(":"), !entries.contains(directory) else { continue }
+                var target = stat()
+                guard stat(directory, &target) == 0, isTrusted(target, type: S_IFDIR, owner: owner) else { continue }
+                entries.append(directory)
+            }
+        }
+        return entries
+    }
+
+    /// True for an item of the given type that `owner` owns and nobody else can write to.
+    private static func isTrusted(_ info: stat, type: mode_t, owner: uid_t) -> Bool {
+        info.st_mode & S_IFMT == type && info.st_uid == owner && info.st_mode & (S_IWGRP | S_IWOTH) == 0
+    }
+
     /// Run only the manifest's `userscript` items.
     /// Returns true when every script succeeded, false when any failed.
     @discardableResult
@@ -110,7 +165,7 @@ public final class ScriptManager {
         
         // Set environment
         var environment = ProcessInfo.processInfo.environment
-        environment["PATH"] = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        environment["PATH"] = Self.scriptPATH()
         // Lets a preflight script tell whether this build understands baseline
         // mode before it returns the baseline exit code.
         environment["BOOTSTRAPMATE_BASELINE_EXIT_CODE"] = String(PreflightDecision.baselineExitCode)
@@ -139,7 +194,7 @@ public final class ScriptManager {
         
         // Set environment
         var environment = ProcessInfo.processInfo.environment
-        environment["PATH"] = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        environment["PATH"] = Self.scriptPATH()
         // Lets a preflight script tell whether this build understands baseline
         // mode before it returns the baseline exit code.
         environment["BOOTSTRAPMATE_BASELINE_EXIT_CODE"] = String(PreflightDecision.baselineExitCode)
@@ -231,7 +286,7 @@ public final class ScriptManager {
 
         // Set environment
         var environment = ProcessInfo.processInfo.environment
-        environment["PATH"] = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        environment["PATH"] = Self.scriptPATH()
         task.environment = environment
 
         // Async execution (donotwait): fire and forget, no pipes to drain

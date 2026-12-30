@@ -60,9 +60,17 @@ An executable file run as root.
 BootstrapMate downloads it, sets its permissions to `0755`, and runs it directly — the file
 at `file` is the executable, so it needs a working shebang. There is no interpreter
 argument and no way to pass arguments to the script. The environment inherits the daemon's,
-with `PATH` set to `/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin` and
-`BOOTSTRAPMATE_BASELINE_EXIT_CODE` set to `2`, and the working directory is set to the
-script's own directory.
+with `PATH` set to `/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin` followed by the directories
+listed in `/etc/paths.d`, and `BOOTSTRAPMATE_BASELINE_EXIT_CODE` set to `2`, and the working
+directory is set to the script's own directory.
+
+The `/etc/paths.d` directories are the ones a login shell gets from `path_helper`: the files are
+read in name order, one directory per line. A script can therefore call a tool that puts itself
+on `PATH` that way, such as `managedbootstrapinstall`, by its bare name. Because the script runs
+as root, a file there is read only when it is a regular file, not a symlink, owned by root and
+writable by root alone, and a directory is added only when it exists, is owned by root and is
+writable by root alone. Relative paths, blank lines and repeats are skipped, and the added
+directories always come after the five system ones.
 
 **Success is exit code 0.** Any non-zero exit fails the item. Standard output is logged at
 INFO and standard error at WARN unless the line states its own level (such as `ERROR` or `INFO`), which is
