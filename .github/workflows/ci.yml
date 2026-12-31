@@ -81,8 +81,8 @@ jobs:
           chmod +x "$BUILD_DIR/scripts/preinstall" "$BUILD_DIR/scripts/postinstall"
 
           # Put the app's executable on PATH, with no link or wrapper in between
-          mkdir -p "$PKG_ROOT/etc/paths.d"
-          echo "/Applications/Utilities/Managed Bootstrap Install.app/Contents/MacOS" > "$PKG_ROOT/etc/paths.d/bootstrapmate"
+          mkdir -p "$PKG_ROOT/private/etc/paths.d"
+          echo "/Applications/Utilities/Managed Bootstrap Install.app/Contents/MacOS" > "$PKG_ROOT/private/etc/paths.d/bootstrapmate"
 
           echo "Package structure assembled for version $VERSION"
           find "$BUILD_DIR" -type f | head -20
@@ -99,7 +99,7 @@ jobs:
           echo "Package built successfully"
           # The command reaches PATH through paths.d; the payload links nothing.
           payload=$(pkgutil --payload-files "build/BootstrapMate-${VERSION}.pkg")
-          grep -qx './etc/paths.d/bootstrapmate' <<< "$payload"
+          grep -qx './private/etc/paths.d/bootstrapmate' <<< "$payload"
           if grep -q '^\./usr/local' <<< "$payload"; then
             echo "::error::The payload must not install anything under /usr/local"; exit 1
           fi

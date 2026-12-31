@@ -62,8 +62,16 @@ The package's postinstall script runs as root and, in order:
    used, if it is present. This happens last, once the new CLI is in place and both daemons have
    been reloaded from the new bundle, so a Mac never has two apps or none.
 
-Everything the script does is appended to `/tmp/bootstrapmate-postinstall.log`. That file is
-the first place to look when a package installed but nothing happened.
+The script prints everything it does, and Installer records that in `/var/log/install.log`. It
+writes no log file of its own: it runs as root, and a fixed file name in a folder anyone can
+write to would let a planted link choose what root appends to. Those lines are the first place
+to look when a package installed but nothing happened.
+
+The script also refuses to follow a link. The install fails if `/Library/Managed Bootstrap`, or
+its `logs` or `cache` folder, is a link or not a folder, and ownership and permissions are set
+on the folders and files in that tree only. The `PATH` entry is written to a new file in
+`/private/etc/paths.d` and renamed into place, so a link at that name is replaced rather than
+written through.
 
 ## The LaunchDaemon
 

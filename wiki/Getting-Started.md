@@ -31,7 +31,7 @@ It creates no symlinks. The postinstall script also loads
 passing only `--cli`, so no settings come from the command line. With no manifest URL configured yet that run waits up to 300 seconds for a
 management profile, logs `Management configuration not received within 300s`, then exits 1 and
 removes its daemon. That is expected here; the rest of this page runs the CLI directly. The
-postinstall's own record is at `/tmp/bootstrapmate-postinstall.log`.
+postinstall's own record is in `/var/log/install.log`.
 
 Confirm the installed build:
 

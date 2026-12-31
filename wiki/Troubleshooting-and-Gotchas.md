@@ -14,7 +14,7 @@ Before anything else, know where the evidence is:
 /Library/Managed Bootstrap/status.json
 /Library/Managed Bootstrap/baseline.json
 /Library/Preferences/com.github.bootstrapmate.plist
-/tmp/bootstrapmate-postinstall.log
+/var/log/install.log
 /var/tmp/dialog.log
 ```
 
@@ -28,8 +28,8 @@ managedbootstrapinstall --last-run
 session directory, kept for 30 days and capped at the newest 100: `bootstrap.log` is the human
 log, `events.jsonl` the same records as JSON, and `session.json` the run's outcome, duration and
 error count. `status.json` carries per-phase stage, exit code and last error; `baseline.json`
-the last baseline's outcome; `/tmp/bootstrapmate-postinstall.log` the package install and launchd
-load evidence; and `/var/tmp/dialog.log` the SwiftDialog command stream.
+the last baseline's outcome; `/var/log/install.log` the package install and launchd
+load evidence, in the lines the postinstall printed; and `/var/tmp/dialog.log` the SwiftDialog command stream.
 [Logging and Reporting](Logging-and-Reporting) describes the run files.
 
 ## Symptoms
@@ -39,10 +39,10 @@ load evidence; and `/var/tmp/dialog.log` the SwiftDialog command stream.
 Either the package never installed, or the daemon never loaded, or a run already completed and
 tore the daemon down.
 
-Check `/tmp/bootstrapmate-postinstall.log` first. It records directory creation, the version check,
+Check the postinstall's lines in `/var/log/install.log` first. They record directory creation, the version check,
 the `PATH` entry, any link from an earlier build it removed, and `LaunchDaemon ready: <label>` for each daemon (or a line saying a run in
-progress was left alone). If that
-file does not exist, the package did not install — look at your MDM's command status. On a Mac
+progress was left alone). If there are
+no such lines, the package did not install — look at your MDM's command status. On a Mac
 older than macOS 14 the preinstall refuses the install. `pkgutil --pkg-info com.github.bootstrapmate`
 confirms the receipt.
 

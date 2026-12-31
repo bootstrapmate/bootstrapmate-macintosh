@@ -102,7 +102,7 @@ jobs:
           rm -rf "$BUILD_DIR"
           mkdir -p "$APP_MACOS" "$APP_RES" "$APP_HELPER_LD" \
                    "$PKG_ROOT/Library/LaunchDaemons" "$BUILD_DIR/scripts" \
-                   "$PKG_ROOT/etc/paths.d" "$ACTOOL_OUT"
+                   "$PKG_ROOT/private/etc/paths.d" "$ACTOOL_OUT"
 
           install -m 755 "$SWIFT_REL/managedbootstrapinstall" "$APP_MACOS/managedbootstrapinstall"
           test "$(lipo -archs "$APP_MACOS/managedbootstrapinstall")" = arm64
@@ -144,7 +144,7 @@ jobs:
           cp "$PACKAGING_DIR/scripts/preinstall" "$PACKAGING_DIR/scripts/postinstall" "$BUILD_DIR/scripts/"
           chmod +x "$BUILD_DIR/scripts/preinstall" "$BUILD_DIR/scripts/postinstall"
           # Put the app's executable on PATH, with no link or wrapper in between.
-          echo "/Applications/Utilities/Managed Bootstrap Install.app/Contents/MacOS" > "$PKG_ROOT/etc/paths.d/bootstrapmate"
+          echo "/Applications/Utilities/Managed Bootstrap Install.app/Contents/MacOS" > "$PKG_ROOT/private/etc/paths.d/bootstrapmate"
 
           # pkgbuild with relocation + version-check disabled (mirrors the Makefile).
           pkgbuild --analyze --root "$PKG_ROOT" "$BUILD_DIR/component.plist"
@@ -167,7 +167,7 @@ jobs:
           test "$app_executables" = './Applications/Utilities/Managed Bootstrap Install.app/Contents/MacOS/managedbootstrapinstall'
           # The command reaches PATH through paths.d; the payload links nothing.
           payload=$(pkgutil --payload-files "$PKG")
-          grep -qx './etc/paths.d/bootstrapmate' <<< "$payload"
+          grep -qx './private/etc/paths.d/bootstrapmate' <<< "$payload"
           if grep -q '^\./usr/local' <<< "$payload"; then
             echo "::error::The payload must not install anything under /usr/local"; exit 1
           fi

@@ -9,11 +9,55 @@ set -e
 # of the boot volume: every path is prefixed with it and launchd is left alone.
 # The installer never sets it.
 ROOT="${BOOTSTRAPMATE_TEST_ROOT:-}"
-POSTINSTALL_LOG="${ROOT}/tmp/bootstrapmate-postinstall.log"
 
-# Debug logging function
+# Log to standard output only; Installer records it in /var/log/install.log.
+# This script runs as root, so it never writes to a file in a folder other
+# users can write to, where a planted link would choose what root appends to.
 log() {
-    echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" | tee -a "${POSTINSTALL_LOG}"
+    echo "$(date '+%Y-%m-%d %H:%M:%S') - $1"
+}
+
+# True when the path is a real folder, not a link to one.
+is_real_dir() {
+    [[ -d "$1" && ! -L "$1" ]]
+}
+
+# Make sure a folder exists without going through a link: fails when the path
+# is a link or anything else that is not a folder, creates it when missing.
+ensure_real_dir() {
+    if [[ -e "$1" || -L "$1" ]]; then
+        is_real_dir "$1"
+    else
+        mkdir "$1"
+    fi
+}
+
+# Write the PATH entry without following a link. Every folder down to paths.d
+# must be a real folder; the line goes to a new file inside paths.d that is
+# then renamed over the entry, so a link planted at the entry's name is
+# replaced, never written through.
+write_paths_d_entry() {
+    local dir entry="${PATHS_D_DIR}/bootstrapmate" stage
+    for dir in "${ROOT}/private" "${ROOT}/private/etc" "${PATHS_D_DIR}"; do
+        # Only a test root lacks these; macOS ships all three.
+        if ! ensure_real_dir "${dir}"; then
+            log "ERROR: ${dir} is not a folder; PATH entry not written"
+            return 1
+        fi
+    done
+    if is_real_dir "${entry}"; then
+        log "ERROR: ${entry} is a folder; PATH entry not written"
+        return 1
+    fi
+    stage=$(mktemp "${PATHS_D_DIR}/.bootstrapmate.XXXXXX") || return 1
+    echo "${APP_PATH#${ROOT}}/Contents/MacOS" > "${stage}"
+    chown root:wheel "${stage}" 2>/dev/null || [[ -n "${ROOT}" ]]
+    chmod 644 "${stage}"
+    if ! mv -f "${stage}" "${entry}"; then
+        rm -f "${stage}"
+        return 1
+    fi
+    log "PATH entry written: ${entry}"
 }
 
 # PID of the running bootstrap job, if any. Under a test root the
@@ -106,8 +150,10 @@ APP_PATH="${ROOT}/Applications/Utilities/Managed Bootstrap Install.app"
 # The app was BootstrapMate.app before the rename; an upgrade removes it.
 LEGACY_APP_PATH="${ROOT}/Applications/Utilities/BootstrapMate.app"
 BINARY_PATH="${APP_PATH}/Contents/MacOS/managedbootstrapinstall"
-# The command reaches PATH through this file. Nothing links to the app.
-PATHS_D_FILE="${ROOT}/etc/paths.d/bootstrapmate"
+# The command reaches PATH through the bootstrapmate file in this folder.
+# Nothing links to the app. /etc is a link to /private/etc, so the folder is
+# named by its real path.
+PATHS_D_DIR="${ROOT}/private/etc/paths.d"
 # Older builds linked the command here and shipped a placeholder to create the
 # directory. An upgrade removes them.
 LEGACY_DIR="${ROOT}/usr/local/bootstrapmate"
@@ -129,10 +175,18 @@ log "Creating directories..."
 # BootstrapMate runs as root and acts on what it finds here (state, the
 # install ledger, cached payloads), so the whole tree is root:wheel and
 # writable by root alone, including anything an earlier build left behind.
-mkdir -p "${LOG_DIR}" "${CACHE_DIR}"
-chown -R root:wheel "${MANAGED_DIR}" 2>/dev/null || [[ -n "${ROOT}" ]]
-chmod -R go-w "${MANAGED_DIR}"
-chmod 755 "${MANAGED_DIR}" "${LOG_DIR}" "${CACHE_DIR}"
+# A link here would point root's chown and chmod, and later the daemon, at a
+# folder of someone else's choosing, so each of the three must be a real
+# folder, and the walk below touches folders and files only, never a link.
+for dir in "${MANAGED_DIR}" "${LOG_DIR}" "${CACHE_DIR}"; do
+    if ! ensure_real_dir "${dir}"; then
+        log "ERROR: ${dir} is a link or not a folder; refusing to install over it"
+        exit 1
+    fi
+done
+/usr/bin/find -x "${MANAGED_DIR}" \( -type d -o -type f \) -exec chown -h root:wheel {} + 2>/dev/null || [[ -n "${ROOT}" ]]
+/usr/bin/find -x "${MANAGED_DIR}" \( -type d -o -type f \) -exec chmod -h go-w {} +
+chmod -h 755 "${MANAGED_DIR}" "${LOG_DIR}" "${CACHE_DIR}"
 
 log "Directories created: LOG_DIR=${LOG_DIR}, CACHE_DIR=${CACHE_DIR}"
 
@@ -147,12 +201,10 @@ if [[ -x "${BINARY_PATH}" ]]; then
     log "Version: ${VER}"
 
     # Put the app's own executable on PATH, with no link or wrapper in between.
-    # The line names the boot volume path, also under a test root.
-    mkdir -p "$(dirname "${PATHS_D_FILE}")"
-    echo "${APP_PATH#${ROOT}}/Contents/MacOS" > "${PATHS_D_FILE}"
-    chmod 644 "${PATHS_D_FILE}"
-    chown root:wheel "${PATHS_D_FILE}" 2>/dev/null || [[ -n "${ROOT}" ]]
-    log "PATH entry written: ${PATHS_D_FILE}"
+    # The line names the boot volume path, also under a test root. The entry
+    # is a convenience for people at a terminal, so a refused write is logged
+    # and the install carries on.
+    write_paths_d_entry || log "ERROR: could not write the PATH entry in ${PATHS_D_DIR}"
 
     remove_legacy_links
 
