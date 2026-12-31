@@ -8,7 +8,8 @@ run the bootstrap again.
 
 BootstrapMate ships as a single flat installer package with the identifier
 `com.github.bootstrapmate`, named `BootstrapMate-<version>.pkg`. Its payload is the bootstrap
-LaunchDaemon plist, a placeholder that creates `/usr/local/bootstrapmate`, and one
+LaunchDaemon plist, `/etc/paths.d/bootstrapmate`, which adds the bundle's `Contents/MacOS` to
+`PATH`, and one
 non-relocatable app bundle:
 
 ```
@@ -40,10 +41,13 @@ The package's postinstall script runs as root and, in order:
    whole `/Library/Managed Bootstrap` tree `root:wheel` with group and other write removed, and
    sets the three directories to `755`. It does this before the daemon can start, so the first
    run always has somewhere to log, and anything an earlier build left there becomes root-only.
-2. Creates two symlinks to the CLI inside the app bundle —
-   `/usr/local/bootstrapmate/managedbootstrapinstall` and `/usr/local/bin/managedbootstrapinstall`
-   — removes the legacy `installapplications` symlink from earlier versions, and logs the
-   version the CLI reports.
+2. Logs the version the CLI reports and writes `/etc/paths.d/bootstrapmate`, whose one line is
+   `/Applications/Utilities/Managed Bootstrap Install.app/Contents/MacOS`. It creates no
+   symlinks. It removes the ones earlier builds left —
+   `/usr/local/bin/managedbootstrapinstall`, `/usr/local/bootstrapmate/managedbootstrapinstall`
+   and `/usr/local/bootstrapmate/installapplications` — each only when it is a symlink into the
+   app bundle, so an unrelated file at one of those paths stays. It also removes the empty
+   placeholder earlier builds shipped, and `/usr/local/bootstrapmate` itself once it is empty.
 3. Copies the helper's plist out of the bundle to
    `/Library/LaunchDaemons/com.github.bootstrapmate.helper.plist`, rewrites its
    `BundleProgram` key into an absolute `ProgramArguments` entry, boots out any loaded helper,
@@ -58,8 +62,16 @@ The package's postinstall script runs as root and, in order:
    used, if it is present. This happens last, once the new CLI is in place and both daemons have
    been reloaded from the new bundle, so a Mac never has two apps or none.
 
-Everything the script does is appended to `/tmp/bootstrapmate-postinstall.log`. That file is
-the first place to look when a package installed but nothing happened.
+The script prints everything it does, and Installer records that in `/var/log/install.log`. It
+writes no log file of its own: it runs as root, and a fixed file name in a folder anyone can
+write to would let a planted link choose what root appends to. Those lines are the first place
+to look when a package installed but nothing happened.
+
+The script also refuses to follow a link. The install fails if `/Library/Managed Bootstrap`, or
+its `logs` or `cache` folder, is a link or not a folder, and ownership and permissions are set
+on the folders and files in that tree only. The `PATH` entry is written to a new file in
+`/private/etc/paths.d` and renamed into place, so a link at that name is replaced rather than
+written through.
 
 ## The LaunchDaemon
 
@@ -109,7 +121,8 @@ no `--jsonurl` and no manifest URL it rereads managed preferences once a second 
 seconds before logging `Management configuration not received within 300s` and continuing. If
 no manifest URL has arrived by then the run exits 1.
 
-Scripts and MDM extension attributes should call the CLI at `/usr/local/bin/managedbootstrapinstall`.
+`/etc/paths.d` is read only by login shells. Manifest scripts, which run with a fixed `PATH`,
+and MDM extension attributes must call the CLI by its full in-app path, `/Applications/Utilities/Managed Bootstrap Install.app/Contents/MacOS/managedbootstrapinstall`.
 `managedbootstrapinstall --last-run` is a ready-made one-line result for an MDM custom attribute.
 
 ## Re-running and repeating

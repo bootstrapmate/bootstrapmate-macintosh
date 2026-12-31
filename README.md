@@ -18,11 +18,11 @@ macOS 14 or later on Apple silicon, for the Macs it runs on. The release and `ma
 
 ## Install layout
 
-The package installs `/Applications/Utilities/Managed Bootstrap Install.app`. The bundle holds the CLI `managedbootstrapinstall`, the settings app and the privileged helper. The CLI is also linked at `/usr/local/bin/managedbootstrapinstall` and at `/usr/local/bootstrapmate/managedbootstrapinstall`. The LaunchDaemon label `com.github.bootstrapmate`, the bundle identifier, the preference domain and everything under `/Library/Managed Bootstrap` (logs, cache, `installed.json`, `last-run.json`) keep their names.
+The package installs `/Applications/Utilities/Managed Bootstrap Install.app`. The bundle holds the CLI `managedbootstrapinstall`, the settings app and the privileged helper. The package creates no symlinks: `/etc/paths.d/bootstrapmate` adds the bundle's `Contents/MacOS` to `PATH`, so a new login shell finds `managedbootstrapinstall` by name. The LaunchDaemon label `com.github.bootstrapmate`, the bundle identifier, the preference domain and everything under `/Library/Managed Bootstrap` (logs, cache, `installed.json`, `last-run.json`) keep their names.
 
 In the settings app, a setting a configuration profile manages is gray and read-only; only the profile changes it. Any other setting can be edited, and Save asks for an administrator name and password before the helper writes it, so a standard user cannot change machine settings. When a profile manages every setting, the window is read-only. The authorization header is never shown or edited there: the window reports only whether one is set, and the helper refuses to write the `headers` key.
 
-Builds before the rename installed the app as `/Applications/Utilities/BootstrapMate.app`. An upgrade removes that bundle in the postinstall, after the new CLI is in place and the daemons have been reloaded from the new bundle (the provisioning daemon is left alone while a run is in progress), so a Mac never has two apps. Scripts that look for the CLI should use `/usr/local/bin/managedbootstrapinstall`, which works for both layouts.
+Builds before the rename installed the app as `/Applications/Utilities/BootstrapMate.app`. An upgrade removes that bundle in the postinstall, after the new CLI is in place and the daemons have been reloaded from the new bundle (the provisioning daemon is left alone while a run is in progress), so a Mac never has two apps. Builds before the `paths.d` layout linked the CLI at `/usr/local/bin/managedbootstrapinstall` and under `/usr/local/bootstrapmate`. An upgrade removes those links, and only those: a path goes when it is a symlink into the app, so an unrelated file at the same path is left alone. `/etc/paths.d` is read only by login shells. Scripts that BootstrapMate runs from a manifest get a fixed `PATH` of `/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`, so they must call the managed tools by their full in-app path, never by bare name. The same goes for launchd jobs and MDM commands, which call the CLI as `/Applications/Utilities/Managed Bootstrap Install.app/Contents/MacOS/managedbootstrapinstall`.
 
 ## Versioning
 
@@ -36,7 +36,7 @@ Examples:
 
 Check installed version:
 ```bash
-/usr/local/bootstrapmate/managedbootstrapinstall --version
+"/Applications/Utilities/Managed Bootstrap Install.app/Contents/MacOS/managedbootstrapinstall" --version
 ```
 
 ## Building

@@ -7,15 +7,15 @@ everything comes from the profile instead — see [Preferences](Preferences).
 
 The command is a single flat command. There are no subcommands.
 
-On an installed Mac the binary is on `PATH` at:
+On an installed Mac the binary is inside the app bundle, at:
 
 ```
-/usr/local/bin/managedbootstrapinstall
+/Applications/Utilities/Managed Bootstrap Install.app/Contents/MacOS/managedbootstrapinstall
 ```
 
-That is a symlink to the copy inside the app bundle, at
-`/Applications/Utilities/Managed Bootstrap Install.app/Contents/MacOS/managedbootstrapinstall`.
-A second symlink at `/usr/local/bootstrapmate/managedbootstrapinstall` points at the same file.
+The package adds that folder to `PATH` through `/etc/paths.d/bootstrapmate`, so a Terminal window
+opened after the install runs `managedbootstrapinstall` by name. There is no symlink. A script,
+a launchd job or an MDM command does not read `/etc/paths.d` and should use the full path.
 The tool installs packages and runs scripts as root, so start a run with `sudo`. `--last-run`,
 `--version` and `--help` only read, and need no privileges.
 
@@ -59,8 +59,8 @@ set, BootstrapMate waits up to 300 seconds for a management profile, then exits 
 The binary also runs the settings app and the privileged helper, and its first argument picks the
 mode. `--cli` runs the command-line tool with the arguments that follow it; use it in your own
 daemon or wrapper. `--helper` runs the privileged helper and requires root. With no arguments it
-runs the command-line tool when run as root or through one of the symlinks, and opens the settings
-app otherwise. Any other first argument is passed to the command-line tool.
+runs the command-line tool when run as root or by its bare name from `PATH`, and opens the
+settings app when a user runs the full path inside the bundle. Any other first argument is passed to the command-line tool.
 
 ### `--headers <string>`
 
@@ -137,8 +137,9 @@ adds this flag to every run it starts.
 * **Default**: `false`
 
 Runs headless, with no SwiftDialog progress window, whatever the `enableDialog` preference says.
-The dialog is also skipped automatically when SwiftDialog is not installed at
-`/usr/local/bin/dialog`, and on skip and baseline runs.
+The dialog is also skipped automatically when SwiftDialog is not installed, either at
+`/Applications/Utilities/Managed Notifications Dialog.app/Contents/MacOS/managednotificationsdialog`
+or at `/usr/local/bin/dialog`, and on skip and baseline runs.
 
 ### `--dialog-title <string>`
 
@@ -221,7 +222,7 @@ prints `no run recorded` when there is no file. See [Logging and Reporting](Logg
 
 Prints the installed build's version, `YYYY.MM.DD.HHMM`, and exits. The value is read from the
 app bundle's `Info.plist` (`CFBundleShortVersionString` joined to `CFBundleVersion`), following
-the `/usr/local/bin` symlink to the bundle. A binary run outside a bundle prints the version
+any symlink to the bundle. A binary run outside a bundle prints the version
 stamped in at build time, or `dev` for a plain `swift build`.
 
 ### `--help`, `-h`

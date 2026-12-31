@@ -156,7 +156,7 @@ report has:
   greps answer which question.
 * **`/Library/Managed Bootstrap/status.json`**, which records the stage, exit code and last
   error per phase.
-* **`/tmp/bootstrapmate-postinstall.log`** if the problem is that nothing ran at all — that is
+* **The postinstall's lines in `/var/log/install.log`** if the problem is that nothing ran at all — that is
   where the package install and the `launchctl` load leave their evidence.
 * **The manifest item that failed**, with its `type`, `file`, `url` and `hash` fields, and the
   exact flags or managed-preference keys in effect.

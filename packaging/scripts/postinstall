@@ -1,6 +1,7 @@
 #!/bin/zsh
 # BootstrapMate postinstall
-# Sets up symlink, log directory, and loads the LaunchDaemon
+# Puts the command on PATH, removes links older builds left, sets up the log
+# directory, and loads the LaunchDaemons
 
 set -e
 
@@ -8,11 +9,55 @@ set -e
 # of the boot volume: every path is prefixed with it and launchd is left alone.
 # The installer never sets it.
 ROOT="${BOOTSTRAPMATE_TEST_ROOT:-}"
-POSTINSTALL_LOG="${ROOT}/tmp/bootstrapmate-postinstall.log"
 
-# Debug logging function
+# Log to standard output only; Installer records it in /var/log/install.log.
+# This script runs as root, so it never writes to a file in a folder other
+# users can write to, where a planted link would choose what root appends to.
 log() {
-    echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" | tee -a "${POSTINSTALL_LOG}"
+    echo "$(date '+%Y-%m-%d %H:%M:%S') - $1"
+}
+
+# True when the path is a real folder, not a link to one.
+is_real_dir() {
+    [[ -d "$1" && ! -L "$1" ]]
+}
+
+# Make sure a folder exists without going through a link: fails when the path
+# is a link or anything else that is not a folder, creates it when missing.
+ensure_real_dir() {
+    if [[ -e "$1" || -L "$1" ]]; then
+        is_real_dir "$1"
+    else
+        mkdir "$1"
+    fi
+}
+
+# Write the PATH entry without following a link. Every folder down to paths.d
+# must be a real folder; the line goes to a new file inside paths.d that is
+# then renamed over the entry, so a link planted at the entry's name is
+# replaced, never written through.
+write_paths_d_entry() {
+    local dir entry="${PATHS_D_DIR}/bootstrapmate" stage
+    for dir in "${ROOT}/private" "${ROOT}/private/etc" "${PATHS_D_DIR}"; do
+        # Only a test root lacks these; macOS ships all three.
+        if ! ensure_real_dir "${dir}"; then
+            log "ERROR: ${dir} is not a folder; PATH entry not written"
+            return 1
+        fi
+    done
+    if is_real_dir "${entry}"; then
+        log "ERROR: ${entry} is a folder; PATH entry not written"
+        return 1
+    fi
+    stage=$(mktemp "${PATHS_D_DIR}/.bootstrapmate.XXXXXX") || return 1
+    echo "${APP_PATH#${ROOT}}/Contents/MacOS" > "${stage}"
+    chown root:wheel "${stage}" 2>/dev/null || [[ -n "${ROOT}" ]]
+    chmod 644 "${stage}"
+    if ! mv -f "${stage}" "${entry}"; then
+        rm -f "${stage}"
+        return 1
+    fi
+    log "PATH entry written: ${entry}"
 }
 
 # PID of the running bootstrap job, if any. Under a test root the
@@ -70,16 +115,53 @@ reload_daemon() {
     return 1
 }
 
+# Remove what older builds of this package left outside the app: the links to
+# the command and the placeholder that created their directory. A path goes
+# only when it is a symlink into this app or the pre-rename app; anything else
+# at the same path belongs to someone else and stays.
+remove_legacy_links() {
+    local link target
+    for link in "${LEGACY_LINKS[@]}"; do
+        [[ -L "${link}" ]] || continue
+        target=$(readlink "${link}")
+        case "${target}" in
+            "${APP_PATH}/"*|"${LEGACY_APP_PATH}/"*)
+                rm -f "${link}"
+                log "Removed legacy link: ${link} -> ${target}"
+                ;;
+            *)
+                log "Left alone, not a link into this app: ${link} -> ${target}"
+                ;;
+        esac
+    done
+    # The placeholder was an empty file in the package payload.
+    if [[ -f "${LEGACY_DIR}/.placeholder" && ! -L "${LEGACY_DIR}/.placeholder" && ! -s "${LEGACY_DIR}/.placeholder" ]]; then
+        rm -f "${LEGACY_DIR}/.placeholder"
+    fi
+    # Only an empty directory goes.
+    if [[ -d "${LEGACY_DIR}" && ! -L "${LEGACY_DIR}" ]]; then
+        rmdir "${LEGACY_DIR}" 2>/dev/null && log "Removed empty legacy directory: ${LEGACY_DIR}" || true
+    fi
+}
+
 log "=== BootstrapMate postinstall started ==="
 
 APP_PATH="${ROOT}/Applications/Utilities/Managed Bootstrap Install.app"
 # The app was BootstrapMate.app before the rename; an upgrade removes it.
 LEGACY_APP_PATH="${ROOT}/Applications/Utilities/BootstrapMate.app"
 BINARY_PATH="${APP_PATH}/Contents/MacOS/managedbootstrapinstall"
-SYMLINK_DIR="${ROOT}/usr/local/bootstrapmate"
-SYMLINK_PATH="${SYMLINK_DIR}/managedbootstrapinstall"
-# On PATH, the way other management tools expose a CLI that lives in an app bundle.
-PATH_SYMLINK="${ROOT}/usr/local/bin/managedbootstrapinstall"
+# The command reaches PATH through the bootstrapmate file in this folder.
+# Nothing links to the app. /etc is a link to /private/etc, so the folder is
+# named by its real path.
+PATHS_D_DIR="${ROOT}/private/etc/paths.d"
+# Older builds linked the command here and shipped a placeholder to create the
+# directory. An upgrade removes them.
+LEGACY_DIR="${ROOT}/usr/local/bootstrapmate"
+LEGACY_LINKS=(
+    "${ROOT}/usr/local/bin/managedbootstrapinstall"
+    "${LEGACY_DIR}/managedbootstrapinstall"
+    "${LEGACY_DIR}/installapplications"
+)
 LAUNCHDAEMON_PATH="${ROOT}/Library/LaunchDaemons/com.github.bootstrapmate.plist"
 
 # Managed Bootstrap directory structure
@@ -93,10 +175,18 @@ log "Creating directories..."
 # BootstrapMate runs as root and acts on what it finds here (state, the
 # install ledger, cached payloads), so the whole tree is root:wheel and
 # writable by root alone, including anything an earlier build left behind.
-mkdir -p "${LOG_DIR}" "${CACHE_DIR}"
-chown -R root:wheel "${MANAGED_DIR}" 2>/dev/null || [[ -n "${ROOT}" ]]
-chmod -R go-w "${MANAGED_DIR}"
-chmod 755 "${MANAGED_DIR}" "${LOG_DIR}" "${CACHE_DIR}"
+# A link here would point root's chown and chmod, and later the daemon, at a
+# folder of someone else's choosing, so each of the three must be a real
+# folder, and the walk below touches folders and files only, never a link.
+for dir in "${MANAGED_DIR}" "${LOG_DIR}" "${CACHE_DIR}"; do
+    if ! ensure_real_dir "${dir}"; then
+        log "ERROR: ${dir} is a link or not a folder; refusing to install over it"
+        exit 1
+    fi
+done
+/usr/bin/find -x "${MANAGED_DIR}" \( -type d -o -type f \) -exec chown -h root:wheel {} + 2>/dev/null || [[ -n "${ROOT}" ]]
+/usr/bin/find -x "${MANAGED_DIR}" \( -type d -o -type f \) -exec chmod -h go-w {} +
+chmod -h 755 "${MANAGED_DIR}" "${LOG_DIR}" "${CACHE_DIR}"
 
 log "Directories created: LOG_DIR=${LOG_DIR}, CACHE_DIR=${CACHE_DIR}"
 
@@ -107,27 +197,17 @@ if [[ -x "${BINARY_PATH}" ]]; then
     # Get binary info
     log "Binary architecture: $(file "${BINARY_PATH}")"
     
-    # Create symlink directory and symlink
-    rm -f "${SYMLINK_DIR}/.placeholder" 2>/dev/null || true
-    mkdir -p "${SYMLINK_DIR}"
-    ln -sf "${BINARY_PATH}" "${SYMLINK_PATH}"
-    log "Symlink created: ${SYMLINK_PATH} -> ${BINARY_PATH}"
-    mkdir -p "$(dirname "${PATH_SYMLINK}")"
-    ln -sf "${BINARY_PATH}" "${PATH_SYMLINK}"
-    log "Symlink created: ${PATH_SYMLINK} -> ${BINARY_PATH}"
+    VER=$("${BINARY_PATH}" --version 2>&1 || echo "version check failed")
+    log "Version: ${VER}"
 
-    # Hard cut: drop the legacy installapplications symlink from prior versions
-    rm -f "${SYMLINK_DIR}/installapplications" 2>/dev/null || true
-    
-    # Verify symlink works
-    if [[ -x "${SYMLINK_PATH}" ]]; then
-        log "Symlink is executable"
-        VER=$("${SYMLINK_PATH}" --version 2>&1 || echo "version check failed")
-        log "Version: ${VER}"
-    else
-        log "ERROR: Symlink is not executable!"
-    fi
-    
+    # Put the app's own executable on PATH, with no link or wrapper in between.
+    # The line names the boot volume path, also under a test root. The entry
+    # is a convenience for people at a terminal, so a refused write is logged
+    # and the install carries on.
+    write_paths_d_entry || log "ERROR: could not write the PATH entry in ${PATHS_D_DIR}"
+
+    remove_legacy_links
+
     # Prepare the persistent XPC job before starting one-shot provisioning.
     HELPER_LABEL="com.github.bootstrapmate.helper"
     HELPER_LD_PATH="${APP_PATH}/Contents/Library/LaunchDaemons/${HELPER_LABEL}.plist"

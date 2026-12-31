@@ -20,9 +20,8 @@ is `com.github.bootstrapmate`. BootstrapMate requires an Apple silicon Mac; the 
 ## The CLI
 
 The CLI does all the provisioning work. It lives inside the bundle at
-`Contents/MacOS/managedbootstrapinstall`, with symlinks at
-`/usr/local/bin/managedbootstrapinstall` and `/usr/local/bootstrapmate/managedbootstrapinstall`.
-Scripts should call the `/usr/local/bin` path. It is a single flat command — there are no
+`Contents/MacOS/managedbootstrapinstall`. Nothing links to it: `/etc/paths.d/bootstrapmate` adds
+that folder to `PATH` for login shells, and scripts should call the full path inside the bundle. It is a single flat command — there are no
 subcommands — that loads its configuration, fetches the manifest, runs the preflight, then
 either skips, runs a baseline or runs the full bootstrap, writes status and logs, optionally
 posts a run summary, and removes its own LaunchDaemon. It runs as **root**; it writes under

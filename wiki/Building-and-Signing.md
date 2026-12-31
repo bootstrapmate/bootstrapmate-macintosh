@@ -31,7 +31,7 @@ so that is the combination the project is known to build under.
 | `help` | Prints the target list and the required variables. |
 | `check-signing-config` | Fails the build unless `SIGNING_IDENTITY_APP` and `SIGNING_IDENTITY_PKG` are set, and either `NOTARIZATION_PROFILE` or `NOTARIZATION_APPLE_ID` is set, and either `NOTARIZATION_TEAM_ID` or `NOTARIZATION_PROFILE` is set. |
 | `swift-build` | Stamps `VERSION` into `Sources/core/Utilities/BuildVersion.swift`, runs `swift build -c release --arch arm64`, then restores the file so the working tree stays clean. Produces the arm64 binary `managedbootstrapinstall` in the directory that `swift build -c release --arch arm64 --show-bin-path` prints. |
-| `copy-binary` | Stamps the SDK version into the binary with `vtool`, codesigns it with `--options runtime --timestamp` under the identifier `com.github.bootstrapmate`, copies it into the package root's `Contents/MacOS` as `managedbootstrapinstall` at mode `755`, and creates `usr/local/bootstrapmate/.placeholder`. |
+| `copy-binary` | Stamps the SDK version into the binary with `vtool`, codesigns it with `--options runtime --timestamp` under the identifier `com.github.bootstrapmate`, copies it into the package root's `Contents/MacOS` as `managedbootstrapinstall` at mode `755`, and writes `private/etc/paths.d/bootstrapmate`. |
 | `compile-icon` | `xcrun actool` over `resources/BootstrapMate.icon`, producing `Assets.car` and `BootstrapMate.icns` in `build/actool-out`. |
 | `create-app-bundle` | Substitutes `{{MARKETING_VERSION}}` and `{{BUILD_NUMBER}}` into `Info.plist.template` to produce the bundle's `Contents/Info.plist`, and copies the two icon artifacts into `Contents/Resources`. |
 | `create-launchdaemon` | Copies `com.github.bootstrapmate.plist` into the package root's `/Library/LaunchDaemons`, `com.github.bootstrapmate.helper.plist` and a copy of the bootstrap plist into the app bundle's `Contents/Library/LaunchDaemons`, and `packaging/scripts/preinstall` and `postinstall` into `build/scripts` with the executable bit set. |
@@ -140,7 +140,7 @@ package asset from a release.
 | Path | Contents |
 |---|---|
 | The `--show-bin-path` directory under `.build` | The compiled arm64 binary. |
-| `build/pkg-root` | The staged package payload, including `Applications/Utilities/Managed Bootstrap Install.app`, `Library/LaunchDaemons` and `usr/local/bootstrapmate`. |
+| `build/pkg-root` | The staged package payload, including `Applications/Utilities/Managed Bootstrap Install.app`, `Library/LaunchDaemons` and `private/etc/paths.d/bootstrapmate`. |
 | `build/scripts` | The `preinstall` and `postinstall` scripts handed to `pkgbuild --scripts`. |
 | `build/actool-out` | `Assets.car`, `BootstrapMate.icns` and the partial Info.plist from `actool`. |
 | `build/component.plist` | The analyzed component plist, with relocation and version checking disabled. |

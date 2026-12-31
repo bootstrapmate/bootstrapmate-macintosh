@@ -26,6 +26,15 @@ defaults read /Applications/Utilities/BootstrapMate.app/Contents/Info CFBundleSh
 
 ## On main, not yet tagged
 
+* Put the command on `PATH` through `/etc/paths.d/bootstrapmate` and stop installing symlinks
+  (#77). An upgrade removes the `/usr/local/bin/managedbootstrapinstall` and
+  `/usr/local/bootstrapmate` links earlier builds left. A script that called one of those paths
+  must call
+  `/Applications/Utilities/Managed Bootstrap Install.app/Contents/MacOS/managedbootstrapinstall`
+  instead. The progress window runs the dialog command inside `Managed Notifications Dialog.app`
+  when it is there, and `/usr/local/bin/dialog` otherwise. The `PATH` given to manifest scripts
+  is unchanged and does not include `/etc/paths.d`, so a script must call these tools by their
+  full in-app path; see [Item Types](Item-Types).
 * Publish a signed, notarized `-signed.pkg` beside the unsigned one (`855bc64`, PR #29).
 * Issue the `--reboot` restart before the run ends, stop noisy scripts hanging the run, and let the
   saved `reboot`, `dryRun` and `silentMode` settings apply when their flags are absent (`578fcd5`,

@@ -64,6 +64,12 @@ with `PATH` set to `/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin` and
 `BOOTSTRAPMATE_BASELINE_EXIT_CODE` set to `2`, and the working directory is set to the
 script's own directory.
 
+That `PATH` is fixed. `/etc/paths.d` is read only by login shells, so a script BootstrapMate
+runs does not find `managedbootstrapinstall`, `managednotificationsdialog` or any other tool
+that reaches `PATH` that way by its bare name. Call each one by its full path inside its app,
+for example `/Applications/Utilities/Managed Bootstrap Install.app/Contents/MacOS/managedbootstrapinstall`
+or `/Applications/Utilities/Managed Notifications Dialog.app/Contents/MacOS/managednotificationsdialog`.
+
 **Success is exit code 0.** Any non-zero exit fails the item. Standard output is logged at
 INFO and standard error at WARN unless the line states its own level (such as `ERROR` or `INFO`), which is
 kept, each line prefixed `[OUTPUT] <file name>: ` (the last path component of `file`), which is

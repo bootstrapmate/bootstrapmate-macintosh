@@ -210,10 +210,16 @@ if echo "$softwareupdate_list" | grep -q "restart"; then
 fi
 
 # Check 8: Verify SwiftDialog availability (for UI)
-if [[ -f "/usr/local/bin/dialog" ]]; then
-    dialog_version=$(/usr/local/bin/dialog --version 2>/dev/null || echo "Unknown")
-    log "SwiftDialog already installed: $dialog_version"
-fi
+# The command lives inside the Managed Notifications Dialog app; older builds
+# of that tool only have the /usr/local/bin link.
+for dialog_bin in "/Applications/Utilities/Managed Notifications Dialog.app/Contents/MacOS/managednotificationsdialog" \
+                  "/usr/local/bin/dialog"; do
+    if [[ -x "$dialog_bin" ]]; then
+        dialog_version=$("$dialog_bin" --version 2>/dev/null || echo "Unknown")
+        log "SwiftDialog already installed: $dialog_version"
+        break
+    fi
+done
 
 #===============================================================================
 # Final Decision - Bootstrap or Skip

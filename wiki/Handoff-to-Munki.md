@@ -12,7 +12,7 @@ After a run, the device has:
   script that writes `/Library/Preferences/ManagedInstalls.plist` with `SoftwareRepoURL` and
   `ClientIdentifier`.
 * `/Applications/Utilities/Managed Bootstrap Install.app`, still installed, with the CLI on
-  `PATH` at `/usr/local/bin/managedbootstrapinstall`.
+  `PATH` through `/etc/paths.d/bootstrapmate`.
 * `/Library/Managed Bootstrap/logs/<yyyy-MM-dd>/<HHmmss>/` for the run, holding
   `bootstrap.log`, `events.jsonl` and `session.json`, plus
   `/Library/Managed Bootstrap/last-run.json`, `/Library/Managed Bootstrap/status.json`,

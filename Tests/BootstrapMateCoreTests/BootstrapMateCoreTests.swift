@@ -1242,9 +1242,33 @@ struct AppRenameUpgradeTests {
         #expect(BootstrapMateConstants.executablePath.hasPrefix(newApp + "/"))
     }
 
-    @Test("An upgrade from BootstrapMate.app leaves one app, repointed links and the state untouched")
+    @Test("An upgrade from BootstrapMate.app leaves one app, no links, a PATH entry and the state untouched")
     func upgradeOverOldLayout() throws {
         _ = try runUpgrade(runningPid: nil)
+    }
+
+    @Test("An upgrade leaves alone anything at the old paths that is not a link into the app")
+    func upgradeLeavesUnrelatedFilesAlone() throws {
+        let fm = FileManager.default
+        let bin = "/usr/local/bin/managedbootstrapinstall"
+        let dir = "/usr/local/bootstrapmate"
+        _ = try runUpgrade(runningPid: nil, unrelated: { root in
+            // A script someone else put at the PATH name, a link in the old
+            // directory that points elsewhere, and a file of their own there.
+            try fm.removeItem(atPath: root + bin)
+            try self.write("#!/bin/sh\necho mine\n", to: root + bin, executable: true)
+            try fm.removeItem(atPath: root + dir + "/managedbootstrapinstall")
+            try fm.createSymbolicLink(atPath: root + dir + "/managedbootstrapinstall", withDestinationPath: "/usr/bin/true")
+            try self.write("keep", to: root + dir + "/notes.txt")
+        }, verify: { root in
+            #expect(fm.contents(atPath: root + bin) == Data("#!/bin/sh\necho mine\n".utf8))
+            let foreignLink = try fm.destinationOfSymbolicLink(atPath: root + dir + "/managedbootstrapinstall")
+            #expect(foreignLink == "/usr/bin/true")
+            #expect(fm.contents(atPath: root + dir + "/notes.txt") == Data("keep".utf8))
+            // Ours still go: the old-name link and the placeholder.
+            #expect((try? fm.destinationOfSymbolicLink(atPath: root + dir + "/installapplications")) == nil)
+            #expect(fm.fileExists(atPath: root + dir + "/.placeholder") == false)
+        })
     }
 
     @Test("An upgrade during a run never boots the running job out; an idle one is reloaded")
@@ -1264,8 +1288,129 @@ struct AppRenameUpgradeTests {
         #expect(idle.split(separator: "\n").contains { $0.hasSuffix("/com.github.bootstrapmate.plist") && $0.contains("skipped: launchctl bootstrap") })
     }
 
+    @Test("The postinstall writes no log file, so a link planted at the old log name is never written through")
+    func plantedLogLinkIsNeverWritten() throws {
+        let fm = FileManager.default
+        let script = try String(contentsOf: repoRoot.appendingPathComponent("packaging/scripts/postinstall"), encoding: .utf8)
+        #expect(!script.contains("/tmp"))
+        #expect(!script.contains("tee "))
+        let preinstall = try String(contentsOf: repoRoot.appendingPathComponent("packaging/scripts/preinstall"), encoding: .utf8)
+        #expect(!preinstall.contains("/tmp"))
+
+        let log = try runUpgrade(runningPid: nil, unrelated: { root in
+            try self.write("untouched", to: root + "/victim")
+            try fm.createDirectory(atPath: root + "/tmp", withIntermediateDirectories: true)
+            try fm.createSymbolicLink(atPath: root + "/tmp/bootstrapmate-postinstall.log", withDestinationPath: root + "/victim")
+        }, verify: { root in
+            #expect(fm.contents(atPath: root + "/victim") == Data("untouched".utf8))
+            let link = try fm.destinationOfSymbolicLink(atPath: root + "/tmp/bootstrapmate-postinstall.log")
+            #expect(link == root + "/victim")
+            let inTmp = try fm.contentsOfDirectory(atPath: root + "/tmp")
+            #expect(inTmp == ["bootstrapmate-postinstall.log"])
+        })
+        // The record goes to standard output, which Installer keeps.
+        #expect(log.contains("=== BootstrapMate postinstall completed ==="))
+    }
+
+    @Test("A link planted at the paths.d entry name is replaced, not written through")
+    func plantedPathEntryLinkIsReplaced() throws {
+        let fm = FileManager.default
+        let entry = "/private/etc/paths.d/bootstrapmate"
+        _ = try runUpgrade(runningPid: nil, unrelated: { root in
+            try self.write("untouched", to: root + "/victim")
+            try fm.createDirectory(atPath: root + "/private/etc/paths.d", withIntermediateDirectories: true)
+            try fm.createSymbolicLink(atPath: root + entry, withDestinationPath: root + "/victim")
+        }, verify: { root in
+            #expect(fm.contents(atPath: root + "/victim") == Data("untouched".utf8))
+            // The entry is now a file of its own; runUpgrade checked its line.
+            #expect((try? fm.destinationOfSymbolicLink(atPath: root + entry)) == nil)
+            let inPathsD = try fm.contentsOfDirectory(atPath: root + "/private/etc/paths.d")
+            #expect(inPathsD == ["bootstrapmate"])
+        })
+    }
+
+    @Test("A linked paths.d folder is not written into, and the install carries on")
+    func linkedPathsFolderIsRefused() throws {
+        let fm = FileManager.default
+        let log = try runUpgrade(runningPid: nil, pathEntryExpected: false, unrelated: { root in
+            try fm.createDirectory(atPath: root + "/elsewhere", withIntermediateDirectories: true)
+            try fm.createDirectory(atPath: root + "/private/etc", withIntermediateDirectories: true)
+            try fm.createSymbolicLink(atPath: root + "/private/etc/paths.d", withDestinationPath: root + "/elsewhere")
+        }, verify: { root in
+            let behindLink = try fm.contentsOfDirectory(atPath: root + "/elsewhere")
+            #expect(behindLink == [])
+        })
+        #expect(log.contains("PATH entry not written"))
+    }
+
+    @Test("A linked Managed Bootstrap folder, or a linked logs or cache folder in it, fails the install")
+    func linkedManagedFolderIsRefused() throws {
+        let fm = FileManager.default
+        for linked in ["", "/logs", "/cache"] {
+            let root = NSTemporaryDirectory() + "bootstrapmate-linked-" + UUID().uuidString
+            defer { try? fm.removeItem(atPath: root) }
+            try stageNewPayload(root)
+            try write("theirs", to: root + "/elsewhere/keep.txt")
+            try fm.setAttributes([.posixPermissions: 0o666], ofItemAtPath: root + "/elsewhere/keep.txt")
+            let managed = root + "/Library/Managed Bootstrap"
+            if !linked.isEmpty { try fm.createDirectory(atPath: managed, withIntermediateDirectories: true) }
+            try fm.createSymbolicLink(atPath: managed + linked, withDestinationPath: root + "/elsewhere")
+
+            let result = try runPostinstall(root: root, runningPid: nil)
+            #expect(result.status != 0, "installed over a linked \(linked.isEmpty ? "Managed Bootstrap" : linked) folder")
+            #expect(result.output.contains("refusing to install over it"))
+            // Nothing was created or changed behind the link, and no job was loaded.
+            #expect(try fm.contentsOfDirectory(atPath: root + "/elsewhere") == ["keep.txt"])
+            let mode = (try fm.attributesOfItem(atPath: root + "/elsewhere/keep.txt")[.posixPermissions] as? Int) ?? 0
+            #expect(mode == 0o666)
+            #expect(!result.output.contains("launchctl"))
+            #expect(fm.fileExists(atPath: root + "/private/etc/paths.d/bootstrapmate") == false)
+        }
+    }
+
+    /// The files the new package's payload puts on disk.
+    private func stageNewPayload(_ root: String) throws {
+        let fm = FileManager.default
+        try write("#!/bin/sh\necho 2026.10.04.1228\n", to: root + newApp + "/Contents/MacOS/managedbootstrapinstall", executable: true)
+        try fm.createDirectory(atPath: root + newApp + "/Contents/Library/LaunchDaemons", withIntermediateDirectories: true)
+        try fm.copyItem(
+            atPath: repoRoot.appendingPathComponent("packaging/LaunchDaemons/com.github.bootstrapmate.helper.plist").path,
+            toPath: root + newApp + "/Contents/Library/LaunchDaemons/com.github.bootstrapmate.helper.plist"
+        )
+        try fm.createDirectory(atPath: root + "/Library/LaunchDaemons", withIntermediateDirectories: true)
+        try fm.copyItem(
+            atPath: repoRoot.appendingPathComponent("packaging/LaunchDaemons/com.github.bootstrapmate.plist").path,
+            toPath: root + "/Library/LaunchDaemons/com.github.bootstrapmate.plist"
+        )
+    }
+
+    /// Runs the postinstall against `root` and returns its exit status and
+    /// what it printed, which is its only record.
+    private func runPostinstall(root: String, runningPid: String?) throws -> (status: Int32, output: String) {
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        task.arguments = [repoRoot.appendingPathComponent("packaging/scripts/postinstall").path]
+        var environment = ["BOOTSTRAPMATE_TEST_ROOT": root, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"]
+        if let runningPid { environment["BOOTSTRAPMATE_TEST_RUNNING_PID"] = runningPid }
+        task.environment = environment
+        let output = Pipe()
+        task.standardOutput = output
+        task.standardError = FileHandle.nullDevice
+        try task.run()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        task.waitUntilExit()
+        return (task.terminationStatus, String(decoding: data, as: UTF8.self))
+    }
+
     /// Runs the postinstall over the pre-rename layout and returns its log.
-    private func runUpgrade(runningPid: String?) throws -> String {
+    /// `unrelated` puts something that is not ours in the root beforehand;
+    /// `verify` inspects the root after the script has run.
+    private func runUpgrade(
+        runningPid: String?,
+        pathEntryExpected: Bool = true,
+        unrelated: ((String) throws -> Void)? = nil,
+        verify: ((String) throws -> Void)? = nil
+    ) throws -> String {
         let fm = FileManager.default
         let root = NSTemporaryDirectory() + "bootstrapmate-upgrade-" + UUID().uuidString
         defer { try? fm.removeItem(atPath: root) }
@@ -1285,47 +1430,52 @@ struct AppRenameUpgradeTests {
             atPath: root + "/usr/local/bin/managedbootstrapinstall",
             withDestinationPath: root + oldApp + "/Contents/MacOS/managedbootstrapinstall"
         )
+        // The first builds linked the command under its old name, and every
+        // build until now shipped a placeholder to create the directory.
+        try fm.createSymbolicLink(
+            atPath: root + "/usr/local/bootstrapmate/installapplications",
+            withDestinationPath: root + oldApp + "/Contents/MacOS/installapplications"
+        )
+        try write("", to: root + "/usr/local/bootstrapmate/.placeholder")
+        if let unrelated { try unrelated(root) }
         try write("{}", to: root + "/Library/Managed Bootstrap/installed.json")
         try write("{\"status\":\"completed\"}", to: root + "/Library/Managed Bootstrap/last-run.json")
         // An earlier build, or anything else, left the tree writable by others.
         for path in ["/Library/Managed Bootstrap", "/Library/Managed Bootstrap/installed.json"] {
             try fm.setAttributes([.posixPermissions: 0o777], ofItemAtPath: root + path)
         }
-        try fm.createDirectory(atPath: root + "/tmp", withIntermediateDirectories: true)
 
         // The new payload puts all roles in the same executable.
-        try write(stub, to: root + newApp + "/Contents/MacOS/managedbootstrapinstall", executable: true)
-        try fm.createDirectory(atPath: root + newApp + "/Contents/Library/LaunchDaemons", withIntermediateDirectories: true)
-        try fm.copyItem(
-            atPath: repoRoot.appendingPathComponent("packaging/LaunchDaemons/com.github.bootstrapmate.helper.plist").path,
-            toPath: root + newApp + "/Contents/Library/LaunchDaemons/com.github.bootstrapmate.helper.plist"
-        )
-        try fm.createDirectory(atPath: root + "/Library/LaunchDaemons", withIntermediateDirectories: true)
-        try fm.copyItem(
-            atPath: repoRoot.appendingPathComponent("packaging/LaunchDaemons/com.github.bootstrapmate.plist").path,
-            toPath: root + "/Library/LaunchDaemons/com.github.bootstrapmate.plist"
-        )
+        try stageNewPayload(root)
 
-        let task = Process()
-        task.executableURL = URL(fileURLWithPath: "/bin/zsh")
-        task.arguments = [repoRoot.appendingPathComponent("packaging/scripts/postinstall").path]
-        var environment = ["BOOTSTRAPMATE_TEST_ROOT": root, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"]
-        if let runningPid { environment["BOOTSTRAPMATE_TEST_RUNNING_PID"] = runningPid }
-        task.environment = environment
-        task.standardOutput = FileHandle.nullDevice
-        task.standardError = FileHandle.nullDevice
-        try task.run()
-        task.waitUntilExit()
-        #expect(task.terminationStatus == 0)
+        let result = try runPostinstall(root: root, runningPid: runningPid)
+        #expect(result.status == 0)
 
         // One app: the old bundle is gone, the new one is in place.
         #expect(fm.fileExists(atPath: root + oldApp) == false)
         #expect(fm.isExecutableFile(atPath: root + newApp + "/Contents/MacOS/managedbootstrapinstall"))
 
-        // Both CLI links point into the new bundle.
-        let newCLI = root + newApp + "/Contents/MacOS/managedbootstrapinstall"
-        #expect(try fm.destinationOfSymbolicLink(atPath: root + "/usr/local/bin/managedbootstrapinstall") == newCLI)
-        #expect(try fm.destinationOfSymbolicLink(atPath: root + "/usr/local/bootstrapmate/managedbootstrapinstall") == newCLI)
+        // The command is on PATH through paths.d, as the boot volume path.
+        if pathEntryExpected {
+            let pathEntry = try String(contentsOfFile: root + "/private/etc/paths.d/bootstrapmate", encoding: .utf8)
+            #expect(pathEntry == newApp + "/Contents/MacOS\n")
+        }
+        #expect(BootstrapMateConstants.executablePath == newApp + "/Contents/MacOS/managedbootstrapinstall")
+
+        // Nothing links to the command, and the old links are gone.
+        if let verify {
+            try verify(root)
+        } else {
+            for link in ["/usr/local/bin/managedbootstrapinstall",
+                         "/usr/local/bootstrapmate/managedbootstrapinstall",
+                         "/usr/local/bootstrapmate/installapplications"] {
+                #expect((try? fm.destinationOfSymbolicLink(atPath: root + link)) == nil, "\(link) is still a link")
+                #expect(fm.fileExists(atPath: root + link) == false)
+            }
+            #expect(fm.fileExists(atPath: root + "/usr/local/bootstrapmate") == false)
+            // The directory other tools share stays.
+            #expect(fm.fileExists(atPath: root + "/usr/local/bin"))
+        }
 
         // launchd runs both jobs from the new bundle on the boot volume.
         #expect(programArguments(root + "/Library/LaunchDaemons/com.github.bootstrapmate.plist") == [BootstrapMateConstants.executablePath, "--cli"])
@@ -1341,7 +1491,7 @@ struct AppRenameUpgradeTests {
         // State under /Library/Managed Bootstrap survives.
         #expect(fm.contents(atPath: root + "/Library/Managed Bootstrap/installed.json") == Data("{}".utf8))
         #expect(fm.fileExists(atPath: root + "/Library/Managed Bootstrap/last-run.json"))
-        return (try? String(contentsOfFile: root + "/tmp/bootstrapmate-postinstall.log", encoding: .utf8)) ?? ""
+        return result.output
     }
 }
 
@@ -2055,6 +2205,16 @@ struct DialogAuthorisationKeyTests {
         #expect(DialogManager.dialogEnvironment(base: base, key: "k")["DIALOG_AUTH_KEY"] == "k")
         #expect(DialogManager.dialogEnvironment(base: base, key: nil)["DIALOG_AUTH_KEY"] == nil)
         #expect(DialogManager.dialogEnvironment(base: base, key: nil)["PATH"] == "/usr/bin")
+    }
+
+    @Test("Runs the dialog command inside its app, and the old link only when the app is not there")
+    func dialogPathPrefersTheApp() {
+        let inApp = "/Applications/Utilities/Managed Notifications Dialog.app/Contents/MacOS/managednotificationsdialog"
+        let link = "/usr/local/bin/dialog"
+        #expect(DialogManager.dialogPathCandidates == [inApp, link])
+        #expect(DialogManager.resolveDialogPath(isExecutable: { _ in true }) == inApp)
+        #expect(DialogManager.resolveDialogPath(isExecutable: { $0 == link }) == link)
+        #expect(DialogManager.resolveDialogPath(isExecutable: { _ in false }) == nil)
     }
 
     @Test("Treats an empty Authorization header as none")
